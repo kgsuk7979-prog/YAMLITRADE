@@ -1,0 +1,6 @@
+{
+  "name": "YALITRADE",
+  "description": "منصة تواصل اجتماعي عالمية لمشاركة الصور والفيديوهات القصيرة والرسائل الخاصة بواجهة عربية متعددة اللغات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
