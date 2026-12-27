@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   BadgeCheck,
   Bell,
@@ -31,7 +31,8 @@ import {
   TRANSLATIONS,
 } from './i18n/translations';
 import { selectAdForPlacement, shouldInjectFeedAd } from './services/adEngine';
-import { auth, googleProvider } from './services/firebase';
+import { auth } from './services/firebase';
+import { signInWithGoogleHybrid, signOutHybrid } from './services/nativeAuth';
 import {
   addCommentAtomic,
   createPostDoc,
@@ -361,7 +362,7 @@ export default function App() {
 
   const handleGoogleSignIn = useCallback(async (): Promise<string | null> => {
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleHybrid(t.authErrorInvalid);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : t.authErrorInvalid;
@@ -369,7 +370,7 @@ export default function App() {
   }, [t.authErrorInvalid]);
 
   const handleSignOut = useCallback(async () => {
-    await signOut(auth);
+    await signOutHybrid();
     setViewingUserId(null);
     setSelectedConversationId(null);
     setActiveTab('feed');

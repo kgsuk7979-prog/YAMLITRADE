@@ -14471,6 +14471,9 @@ function _makeTaggedError(auth, code, response) {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+function isV2(grecaptcha) {
+	return grecaptcha !== void 0 && grecaptcha.getResponse !== void 0;
+}
 function isEnterprise(grecaptcha) {
 	return grecaptcha !== void 0 && grecaptcha.enterprise !== void 0;
 }
@@ -14534,6 +14537,9 @@ var RecaptchaConfig = class {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function getRecaptchaParams(auth) {
+	return (await _performApiRequest(auth, "GET", "/v1/recaptchaParams")).recaptchaSiteKey || "";
+}
 async function getRecaptchaConfig(auth, request) {
 	return _performApiRequest(auth, "GET", "/v2/recaptchaConfig", _addTidIfNecessary(auth, request));
 }
@@ -14555,6 +14561,9 @@ async function getRecaptchaConfig(auth, request) {
 */
 async function deleteAccount(auth, request) {
 	return _performApiRequest(auth, "POST", "/v1/accounts:delete", request);
+}
+async function deleteLinkedAccounts(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:update", request);
 }
 async function getAccountInfo(auth, request) {
 	return _performApiRequest(auth, "POST", "/v1/accounts:lookup", request);
@@ -16265,6 +16274,9 @@ function _setExternalJSProvider(p) {
 function _loadJS(url) {
 	return externalJSProvider.loadJS(url);
 }
+function _recaptchaV2ScriptUrl() {
+	return externalJSProvider.recaptchaV2Script;
+}
 function _recaptchaEnterpriseScriptUrl() {
 	return externalJSProvider.recaptchaEnterpriseScript;
 }
@@ -16290,6 +16302,36 @@ function _generateCallbackName(prefix) {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+var _SOLVE_TIME_MS = 500;
+var _EXPIRATION_TIME_MS = 6e4;
+var _WIDGET_ID_START = 1e12;
+var MockReCaptcha = class {
+	constructor(auth) {
+		this.auth = auth;
+		this.counter = _WIDGET_ID_START;
+		this._widgets = /* @__PURE__ */ new Map();
+	}
+	render(container, parameters) {
+		const id = this.counter;
+		this._widgets.set(id, new MockWidget(container, this.auth.name, parameters || {}));
+		this.counter++;
+		return id;
+	}
+	reset(optWidgetId) {
+		const id = optWidgetId || _WIDGET_ID_START;
+		this._widgets.get(id)?.delete();
+		this._widgets.delete(id);
+	}
+	getResponse(optWidgetId) {
+		const id = optWidgetId || _WIDGET_ID_START;
+		return this._widgets.get(id)?.getResponse() || "";
+	}
+	async execute(optWidgetId) {
+		const id = optWidgetId || _WIDGET_ID_START;
+		this._widgets.get(id)?.execute();
+		return "";
+	}
+};
 var MockGreCAPTCHATopLevel = class {
 	constructor() {
 		this.enterprise = new MockGreCAPTCHA();
@@ -16315,6 +16357,64 @@ var MockGreCAPTCHA = class {
 		return "";
 	}
 };
+var MockWidget = class {
+	constructor(containerOrId, appName, params) {
+		this.params = params;
+		this.timerId = null;
+		this.deleted = false;
+		this.responseToken = null;
+		this.clickHandler = () => {
+			this.execute();
+		};
+		const container = typeof containerOrId === "string" ? document.getElementById(containerOrId) : containerOrId;
+		_assert(container, "argument-error", { appName });
+		this.container = container;
+		this.isVisible = this.params.size !== "invisible";
+		if (this.isVisible) this.execute();
+		else this.container.addEventListener("click", this.clickHandler);
+	}
+	getResponse() {
+		this.checkIfDeleted();
+		return this.responseToken;
+	}
+	delete() {
+		this.checkIfDeleted();
+		this.deleted = true;
+		if (this.timerId) {
+			clearTimeout(this.timerId);
+			this.timerId = null;
+		}
+		this.container.removeEventListener("click", this.clickHandler);
+	}
+	execute() {
+		this.checkIfDeleted();
+		if (this.timerId) return;
+		this.timerId = window.setTimeout(() => {
+			this.responseToken = generateRandomAlphaNumericString(50);
+			const { callback, "expired-callback": expiredCallback } = this.params;
+			if (callback) try {
+				callback(this.responseToken);
+			} catch (e) {}
+			this.timerId = window.setTimeout(() => {
+				this.timerId = null;
+				this.responseToken = null;
+				if (expiredCallback) try {
+					expiredCallback();
+				} catch (e) {}
+				if (this.isVisible) this.execute();
+			}, _EXPIRATION_TIME_MS);
+		}, _SOLVE_TIME_MS);
+	}
+	checkIfDeleted() {
+		if (this.deleted) throw new Error("reCAPTCHA mock was already deleted!");
+	}
+};
+function generateRandomAlphaNumericString(len) {
+	const chars = [];
+	const allowedChars = "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	for (let i = 0; i < len; i++) chars.push(allowedChars.charAt(Math.floor(Math.random() * 62)));
+	return chars.join("");
+}
 /**
 * @license
 * Copyright 2022 Google LLC
@@ -16747,8 +16847,17 @@ var AuthCredential = class {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function resetPassword(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:resetPassword", _addTidIfNecessary(auth, request));
+}
+async function updateEmailPassword(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:update", request);
+}
 async function linkEmailPassword(auth, request) {
 	return _performApiRequest(auth, "POST", "/v1/accounts:signUp", request);
+}
+async function applyActionCode$1(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:update", _addTidIfNecessary(auth, request));
 }
 /**
 * @license
@@ -16768,6 +16877,21 @@ async function linkEmailPassword(auth, request) {
 */
 async function signInWithPassword(auth, request) {
 	return _performSignInRequest(auth, "POST", "/v1/accounts:signInWithPassword", _addTidIfNecessary(auth, request));
+}
+async function sendOobCode(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:sendOobCode", _addTidIfNecessary(auth, request));
+}
+async function sendEmailVerification$1(auth, request) {
+	return sendOobCode(auth, request);
+}
+async function sendPasswordResetEmail$1(auth, request) {
+	return sendOobCode(auth, request);
+}
+async function sendSignInLinkToEmail$1(auth, request) {
+	return sendOobCode(auth, request);
+}
+async function verifyAndChangeEmail(auth, request) {
+	return sendOobCode(auth, request);
 }
 /**
 * @license
@@ -17441,6 +17565,126 @@ var BaseOAuthProvider = class extends FederatedAuthProvider {
 	}
 };
 /**
+* Provider for generating generic {@link OAuthCredential}.
+*
+* @example
+* ```javascript
+* // Sign in using a redirect.
+* const provider = new OAuthProvider('google.com');
+* // Start a sign in process for an unauthenticated user.
+* provider.addScope('profile');
+* provider.addScope('email');
+* await signInWithRedirect(auth, provider);
+* // This will trigger a full page redirect away from your app
+*
+* // After returning from the redirect when your app initializes you can obtain the result
+* const result = await getRedirectResult(auth);
+* if (result) {
+*   // This is the signed-in user
+*   const user = result.user;
+*   // This gives you a OAuth Access Token for the provider.
+*   const credential = provider.credentialFromResult(auth, result);
+*   const token = credential.accessToken;
+* }
+* ```
+*
+* @example
+* ```javascript
+* // Sign in using a popup.
+* const provider = new OAuthProvider('google.com');
+* provider.addScope('profile');
+* provider.addScope('email');
+* const result = await signInWithPopup(auth, provider);
+*
+* // The signed-in user info.
+* const user = result.user;
+* // This gives you a OAuth Access Token for the provider.
+* const credential = provider.credentialFromResult(auth, result);
+* const token = credential.accessToken;
+* ```
+* @public
+*/
+var OAuthProvider = class OAuthProvider extends BaseOAuthProvider {
+	/**
+	* Creates an {@link OAuthCredential} from a JSON string or a plain object.
+	* @param json - A plain object or a JSON string
+	*/
+	static credentialFromJSON(json) {
+		const obj = typeof json === "string" ? JSON.parse(json) : json;
+		_assert("providerId" in obj && "signInMethod" in obj, "argument-error");
+		return OAuthCredential._fromParams(obj);
+	}
+	/**
+	* Creates a {@link OAuthCredential} from a generic OAuth provider's access token or ID token.
+	*
+	* @remarks
+	* The raw nonce is required when an ID token with a nonce field is provided. The SHA-256 hash of
+	* the raw nonce must match the nonce field in the ID token.
+	*
+	* @example
+	* ```javascript
+	* // `googleUser` from the onsuccess Google Sign In callback.
+	* // Initialize a generate OAuth provider with a `google.com` providerId.
+	* const provider = new OAuthProvider('google.com');
+	* const credential = provider.credential({
+	*   idToken: googleUser.getAuthResponse().id_token,
+	* });
+	* const result = await signInWithCredential(credential);
+	* ```
+	*
+	* @param params - Either the options object containing the ID token, access token and raw nonce
+	* or the ID token string.
+	*/
+	credential(params) {
+		return this._credential({
+			...params,
+			nonce: params.rawNonce
+		});
+	}
+	/** An internal credential method that accepts more permissive options */
+	_credential(params) {
+		_assert(params.idToken || params.accessToken, "argument-error");
+		return OAuthCredential._fromParams({
+			...params,
+			providerId: this.providerId,
+			signInMethod: this.providerId
+		});
+	}
+	/**
+	* Used to extract the underlying {@link OAuthCredential} from a {@link UserCredential}.
+	*
+	* @param userCredential - The user credential.
+	*/
+	static credentialFromResult(userCredential) {
+		return OAuthProvider.oauthCredentialFromTaggedObject(userCredential);
+	}
+	/**
+	* Used to extract the underlying {@link OAuthCredential} from a {@link AuthError} which was
+	* thrown during a sign-in, link, or reauthenticate operation.
+	*
+	* @param userCredential - The user credential.
+	*/
+	static credentialFromError(error) {
+		return OAuthProvider.oauthCredentialFromTaggedObject(error.customData || {});
+	}
+	static oauthCredentialFromTaggedObject({ _tokenResponse: tokenResponse }) {
+		if (!tokenResponse) return null;
+		const { oauthIdToken, oauthAccessToken, oauthTokenSecret, pendingToken, nonce, providerId } = tokenResponse;
+		if (!oauthAccessToken && !oauthTokenSecret && !oauthIdToken && !pendingToken) return null;
+		if (!providerId) return null;
+		try {
+			return new OAuthProvider(providerId)._credential({
+				idToken: oauthIdToken,
+				accessToken: oauthAccessToken,
+				nonce,
+				pendingToken
+			});
+		} catch (e) {
+			return null;
+		}
+	}
+};
+/**
 * @license
 * Copyright 2020 Google LLC
 *
@@ -17922,6 +18166,9 @@ TwitterAuthProvider.PROVIDER_ID = "twitter.com";
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function signUp(auth, request) {
+	return _performSignInRequest(auth, "POST", "/v1/accounts:signUp", _addTidIfNecessary(auth, request));
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -17988,6 +18235,34 @@ function providerIdForResponse(response) {
 * limitations under the License.
 */
 /**
+* Asynchronously signs in as an anonymous user.
+*
+* @remarks
+* If there is already an anonymous user signed in, that user will be returned; otherwise, a
+* new anonymous user identity will be created and returned.
+*
+* This method is not supported by {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @param auth - The {@link Auth} instance.
+*
+* @public
+*/
+async function signInAnonymously(auth) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	await authInternal._initializationPromise;
+	if (authInternal.currentUser?.isAnonymous) return new UserCredentialImpl({
+		user: authInternal.currentUser,
+		providerId: null,
+		operationType: "signIn"
+	});
+	const response = await signUp(authInternal, { returnSecureToken: true });
+	const userCredential = await UserCredentialImpl._fromIdTokenResponse(authInternal, "signIn", response, true);
+	await authInternal._updateCurrentUser(userCredential.user);
+	return userCredential;
+}
+/**
 * @license
 * Copyright 2020 Google LLC
 *
@@ -18043,6 +18318,12 @@ function _processCredentialSavingMfaContextIfNecessary(auth, operationType, cred
 * limitations under the License.
 */
 /**
+* Takes a set of UserInfo provider data and converts it to a set of names
+*/
+function providerDataAsNames(providerData) {
+	return new Set(providerData.map(({ providerId }) => providerId).filter((pid) => !!pid));
+}
+/**
 * @license
 * Copyright 2019 Google LLC
 *
@@ -18058,9 +18339,36 @@ function _processCredentialSavingMfaContextIfNecessary(auth, operationType, cred
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+/**
+* Unlinks a provider from a user account.
+*
+* @param user - The user.
+* @param providerId - The provider to unlink.
+*
+* @public
+*/
+async function unlink(user, providerId) {
+	const userInternal = getModularInstance(user);
+	await _assertLinkedStatus(true, userInternal, providerId);
+	const { providerUserInfo } = await deleteLinkedAccounts(userInternal.auth, {
+		idToken: await userInternal.getIdToken(),
+		deleteProvider: [providerId]
+	});
+	const providersLeft = providerDataAsNames(providerUserInfo || []);
+	userInternal.providerData = userInternal.providerData.filter((pd) => providersLeft.has(pd.providerId));
+	if (!providersLeft.has("phone")) userInternal.phoneNumber = null;
+	await userInternal.auth._persistUserIfCurrent(userInternal);
+	return userInternal;
+}
 async function _link$1(user, credential, bypassAuthState = false) {
 	const response = await _logoutIfInvalidated(user, credential._linkToIdToken(user.auth, await user.getIdToken()), bypassAuthState);
 	return UserCredentialImpl._forOperation(user, "link", response);
+}
+async function _assertLinkedStatus(expected, user, provider) {
+	await _reloadWithoutSaving(user);
+	const providerIds = providerDataAsNames(user.providerData);
+	const code = expected === false ? "provider-already-linked" : "no-such-provider";
+	_assert(providerIds.has(provider) === expected, user.auth, code);
 }
 /**
 * @license
@@ -18120,6 +18428,39 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 	return userCredential;
 }
 /**
+* Asynchronously signs in with the given credentials.
+*
+* @remarks
+* An {@link AuthProvider} can be used to generate the credential.
+*
+* This method is not supported by {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @param auth - The {@link Auth} instance.
+* @param credential - The auth credential.
+*
+* @public
+*/
+async function signInWithCredential(auth, credential) {
+	return _signInWithCredential(_castAuth(auth), credential);
+}
+/**
+* Links the user account with the given credentials.
+*
+* @remarks
+* An {@link AuthProvider} can be used to generate the credential.
+*
+* @param user - The user.
+* @param credential - The auth credential.
+*
+* @public
+*/
+async function linkWithCredential(user, credential) {
+	const userInternal = getModularInstance(user);
+	await _assertLinkedStatus(false, userInternal, credential.providerId);
+	return _link$1(userInternal, credential);
+}
+/**
 * @license
 * Copyright 2020 Google LLC
 *
@@ -18135,6 +18476,55 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function signInWithCustomToken$1(auth, request) {
+	return _performSignInRequest(auth, "POST", "/v1/accounts:signInWithCustomToken", _addTidIfNecessary(auth, request));
+}
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+/**
+* Asynchronously signs in using a custom token.
+*
+* @remarks
+* Custom tokens are used to integrate Firebase Auth with existing auth systems, and must
+* be generated by an auth backend using the
+* {@link https://firebase.google.com/docs/reference/admin/node/admin.auth.Auth#createcustomtoken | createCustomToken}
+* method in the {@link https://firebase.google.com/docs/auth/admin | Admin SDK} .
+*
+* Fails with an error if the token is invalid, expired, or not accepted by the Firebase Auth service.
+*
+* This method is not supported by {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @param auth - The {@link Auth} instance.
+* @param customToken - The custom token to sign in with.
+*
+* @public
+*/
+async function signInWithCustomToken(auth, customToken) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	const response = await signInWithCustomToken$1(authInternal, {
+		token: customToken,
+		returnSecureToken: true
+	});
+	const cred = await UserCredentialImpl._fromIdTokenResponse(authInternal, "signIn", response);
+	await authInternal._updateCurrentUser(cred.user);
+	return cred;
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18167,6 +18557,25 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+function _setActionCodeSettingsOnRequest(auth, request, actionCodeSettings) {
+	_assert(actionCodeSettings.url?.length > 0, auth, "invalid-continue-uri");
+	_assert(typeof actionCodeSettings.dynamicLinkDomain === "undefined" || actionCodeSettings.dynamicLinkDomain.length > 0, auth, "invalid-dynamic-link-domain");
+	_assert(typeof actionCodeSettings.linkDomain === "undefined" || actionCodeSettings.linkDomain.length > 0, auth, "invalid-hosting-link-domain");
+	request.continueUrl = actionCodeSettings.url;
+	request.dynamicLinkDomain = actionCodeSettings.dynamicLinkDomain;
+	request.linkDomain = actionCodeSettings.linkDomain;
+	request.canHandleCodeInApp = actionCodeSettings.handleCodeInApp;
+	if (actionCodeSettings.iOS) {
+		_assert(actionCodeSettings.iOS.bundleId.length > 0, auth, "missing-ios-bundle-id");
+		request.iOSBundleId = actionCodeSettings.iOS.bundleId;
+	}
+	if (actionCodeSettings.android) {
+		_assert(actionCodeSettings.android.packageName.length > 0, auth, "missing-android-pkg-name");
+		request.androidInstallApp = actionCodeSettings.android.installApp;
+		request.androidMinimumVersionCode = actionCodeSettings.android.minimumVersion;
+		request.androidPackageName = actionCodeSettings.android.packageName;
+	}
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18184,21 +18593,162 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * limitations under the License.
 */
 /**
-* @license
-* Copyright 2020 Google LLC
+* Updates the password policy cached in the {@link Auth} instance if a policy is already
+* cached for the project or tenant.
 *
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
+* @remarks
+* We only fetch the password policy if the password did not meet policy requirements and
+* there is an existing policy cached. A developer must call validatePassword at least
+* once for the cache to be automatically updated.
 *
-*   http://www.apache.org/licenses/LICENSE-2.0
+* @param auth - The {@link Auth} instance.
 *
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
+* @private
 */
+async function recachePasswordPolicy(auth) {
+	const authInternal = _castAuth(auth);
+	if (authInternal._getPasswordPolicyInternal()) await authInternal._updatePasswordPolicy();
+}
+/**
+* Sends a password reset email to the given email address. This method does not throw an error when
+* there's no user account with the given email address and
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled.
+*
+* @remarks
+* To complete the password reset, call {@link confirmPasswordReset} with the code supplied in
+* the email sent to the user, along with the new password specified by the user.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendPasswordResetEmail(auth, 'user@example.com', actionCodeSettings);
+* // Obtain code from user.
+* await confirmPasswordReset('user@example.com', code);
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
+*/
+async function sendPasswordResetEmail(auth, email, actionCodeSettings) {
+	const authInternal = _castAuth(auth);
+	const request = {
+		requestType: "PASSWORD_RESET",
+		email,
+		clientType: "CLIENT_TYPE_WEB"
+	};
+	if (actionCodeSettings) _setActionCodeSettingsOnRequest(authInternal, request, actionCodeSettings);
+	await handleRecaptchaFlow(authInternal, request, "getOobCode", sendPasswordResetEmail$1, "EMAIL_PASSWORD_PROVIDER");
+}
+/**
+* Completes the password reset process, given a confirmation code and new password.
+*
+* @param auth - The {@link Auth} instance.
+* @param oobCode - A confirmation code sent to the user.
+* @param newPassword - The new password.
+*
+* @public
+*/
+async function confirmPasswordReset(auth, oobCode, newPassword) {
+	await resetPassword(getModularInstance(auth), {
+		oobCode,
+		newPassword
+	}).catch(async (error) => {
+		if (error.code === `auth/password-does-not-meet-requirements`) recachePasswordPolicy(auth);
+		throw error;
+	});
+}
+/**
+* Applies a verification code sent to the user by email or other out-of-band mechanism.
+*
+* @param auth - The {@link Auth} instance.
+* @param oobCode - A verification code sent to the user.
+*
+* @public
+*/
+async function applyActionCode(auth, oobCode) {
+	await applyActionCode$1(getModularInstance(auth), { oobCode });
+}
+/**
+* Creates a new user account associated with the specified email address and password.
+*
+* @remarks
+* On successful creation of the user account, this user will also be signed in to your application.
+*
+* User account creation can fail if the account already exists or the password is invalid.
+*
+* This method is not supported on {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* Note: The email address acts as a unique identifier for the user and enables an email-based
+* password reset. This function will create a new user account and set the initial user password.
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param password - The user's chosen password.
+*
+* @public
+*/
+async function createUserWithEmailAndPassword(auth, email, password) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	const response = await handleRecaptchaFlow(authInternal, {
+		returnSecureToken: true,
+		email,
+		password,
+		clientType: "CLIENT_TYPE_WEB"
+	}, "signUpPassword", signUp, "EMAIL_PASSWORD_PROVIDER").catch((error) => {
+		if (error.code === `auth/password-does-not-meet-requirements`) recachePasswordPolicy(auth);
+		throw error;
+	});
+	const userCredential = await UserCredentialImpl._fromIdTokenResponse(authInternal, "signIn", response);
+	await authInternal._updateCurrentUser(userCredential.user);
+	return userCredential;
+}
+/**
+* Asynchronously signs in using an email and password.
+*
+* @remarks
+* Fails with an error if the email address and password do not match. When
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled, this method fails with "auth/invalid-credential" in case of an invalid
+* email/password.
+*
+* This method is not supported on {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* Note: The user's password is NOT the password used to access the user's email account. The
+* email address serves as a unique identifier for the user, and the password is used to access
+* the user's account in your Firebase project. See also: {@link createUserWithEmailAndPassword}.
+*
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The users email address.
+* @param password - The users password.
+*
+* @public
+*/
+function signInWithEmailAndPassword(auth, email, password) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	return signInWithCredential(getModularInstance(auth), EmailAuthProvider.credential(email, password)).catch(async (error) => {
+		if (error.code === `auth/password-does-not-meet-requirements`) recachePasswordPolicy(auth);
+		throw error;
+	});
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18216,6 +18766,117 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * limitations under the License.
 */
 /**
+* Sends a sign-in email link to the user with the specified email.
+*
+* @remarks
+* The sign-in operation has to always be completed in the app unlike other out of band email
+* actions (password reset and email verifications). This is because, at the end of the flow,
+* the user is expected to be signed in and their Auth state persisted within the app.
+*
+* To complete sign in with the email link, call {@link signInWithEmailLink} with the email
+* address and the email link supplied in the email sent to the user.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendSignInLinkToEmail(auth, 'user@example.com', actionCodeSettings);
+* // Obtain emailLink from the user.
+* if(isSignInWithEmailLink(auth, emailLink)) {
+*   await signInWithEmailLink(auth, 'user@example.com', emailLink);
+* }
+* ```
+*
+* @param authInternal - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
+*/
+async function sendSignInLinkToEmail(auth, email, actionCodeSettings) {
+	const authInternal = _castAuth(auth);
+	const request = {
+		requestType: "EMAIL_SIGNIN",
+		email,
+		clientType: "CLIENT_TYPE_WEB"
+	};
+	function setActionCodeSettings(request, actionCodeSettings) {
+		_assert(actionCodeSettings.handleCodeInApp, authInternal, "argument-error");
+		if (actionCodeSettings) _setActionCodeSettingsOnRequest(authInternal, request, actionCodeSettings);
+	}
+	setActionCodeSettings(request, actionCodeSettings);
+	await handleRecaptchaFlow(authInternal, request, "getOobCode", sendSignInLinkToEmail$1, "EMAIL_PASSWORD_PROVIDER");
+}
+/**
+* Checks if an incoming link is a sign-in with email link suitable for {@link signInWithEmailLink}.
+*
+* @param auth - The {@link Auth} instance.
+* @param emailLink - The link sent to the user's email address.
+*
+* @public
+*/
+function isSignInWithEmailLink(auth, emailLink) {
+	return ActionCodeURL.parseLink(emailLink)?.operation === "EMAIL_SIGNIN";
+}
+/**
+* Asynchronously signs in using an email and sign-in email link.
+*
+* @remarks
+* If no link is passed, the link is inferred from the current URL.
+*
+* Fails with an error if the email address is invalid or OTP in email link expires.
+*
+* This method is not supported by {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* Note: Confirm the link is a sign-in email link before calling this method firebase.auth.Auth.isSignInWithEmailLink.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendSignInLinkToEmail(auth, 'user@example.com', actionCodeSettings);
+* // Obtain emailLink from the user.
+* if(isSignInWithEmailLink(auth, emailLink)) {
+*   await signInWithEmailLink(auth, 'user@example.com', emailLink);
+* }
+* ```
+*
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param emailLink - The link sent to the user's email address.
+*
+* @public
+*/
+async function signInWithEmailLink(auth, email, emailLink) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authModular = getModularInstance(auth);
+	const credential = EmailAuthProvider.credentialWithLink(email, emailLink || _getCurrentUrl());
+	_assert(credential._tenantId === (authModular.tenantId || null), authModular, "tenant-id-mismatch");
+	return signInWithCredential(authModular, credential);
+}
+/**
 * @license
 * Copyright 2020 Google LLC
 *
@@ -18231,6 +18892,9 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function createAuthUri(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:createAuthUri", _addTidIfNecessary(auth, request));
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18248,21 +18912,118 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * limitations under the License.
 */
 /**
-* @license
-* Copyright 2020 Google LLC
+* Gets the list of possible sign in methods for the given email address. This method returns an
+* empty list when
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled, irrespective of the number of authentication methods available for the given email.
 *
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
+* @remarks
+* This is useful to differentiate methods of sign-in for the same provider, eg.
+* {@link EmailAuthProvider} which has 2 methods of sign-in,
+* {@link SignInMethod}.EMAIL_PASSWORD and
+* {@link SignInMethod}.EMAIL_LINK.
 *
-*   http://www.apache.org/licenses/LICENSE-2.0
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
 *
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
+* Deprecated. Migrating off of this method is recommended as a security best-practice.
+* Learn more in the Identity Platform documentation for
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}.
+* @public
 */
+async function fetchSignInMethodsForEmail(auth, email) {
+	const request = {
+		identifier: email,
+		continueUri: _isHttpOrHttps() ? _getCurrentUrl() : "http://localhost"
+	};
+	const { signinMethods } = await createAuthUri(getModularInstance(auth), request);
+	return signinMethods || [];
+}
+/**
+* Sends a verification email to a user.
+*
+* @remarks
+* The verification process is completed by calling {@link applyActionCode}.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendEmailVerification(user, actionCodeSettings);
+* // Obtain code from the user.
+* await applyActionCode(auth, code);
+* ```
+*
+* @param user - The user.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
+*/
+async function sendEmailVerification(user, actionCodeSettings) {
+	const userInternal = getModularInstance(user);
+	const request = {
+		requestType: "VERIFY_EMAIL",
+		idToken: await user.getIdToken()
+	};
+	if (actionCodeSettings) _setActionCodeSettingsOnRequest(userInternal.auth, request, actionCodeSettings);
+	const { email } = await sendEmailVerification$1(userInternal.auth, request);
+	if (email !== user.email) await user.reload();
+}
+/**
+* Sends a verification email to a new email address.
+*
+* @remarks
+* The user's email will be updated to the new one after being verified.
+*
+* If you have a custom email action handler, you can complete the verification process by calling
+* {@link applyActionCode}.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await verifyBeforeUpdateEmail(user, 'newemail@example.com', actionCodeSettings);
+* // Obtain code from the user.
+* await applyActionCode(auth, code);
+* ```
+*
+* @param user - The user.
+* @param newEmail - The new email address to be verified before update.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
+*/
+async function verifyBeforeUpdateEmail(user, newEmail, actionCodeSettings) {
+	const userInternal = getModularInstance(user);
+	const request = {
+		requestType: "VERIFY_AND_CHANGE_EMAIL",
+		idToken: await user.getIdToken(),
+		newEmail
+	};
+	if (actionCodeSettings) _setActionCodeSettingsOnRequest(userInternal.auth, request, actionCodeSettings);
+	const { email } = await verifyAndChangeEmail(userInternal.auth, request);
+	if (email !== user.email) await user.reload();
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18279,6 +19040,109 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function updateProfile$1(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:update", request);
+}
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+/**
+* Updates a user's profile data.
+*
+* @param user - The user.
+* @param profile - The profile's `displayName` and `photoURL` to update.
+*
+* @public
+*/
+async function updateProfile(user, profile) {
+	const { displayName, photoURL: photoUrl } = profile;
+	if (displayName === void 0 && photoUrl === void 0) return;
+	const userInternal = getModularInstance(user);
+	const profileRequest = {
+		idToken: await userInternal.getIdToken(),
+		displayName,
+		photoUrl,
+		returnSecureToken: true
+	};
+	const response = await _logoutIfInvalidated(userInternal, updateProfile$1(userInternal.auth, profileRequest));
+	userInternal.displayName = response.displayName || null;
+	userInternal.photoURL = response.photoUrl || null;
+	const passwordProvider = userInternal.providerData.find(({ providerId }) => providerId === "password");
+	if (passwordProvider) {
+		passwordProvider.displayName = userInternal.displayName;
+		passwordProvider.photoURL = userInternal.photoURL;
+	}
+	await userInternal._updateTokensIfNecessary(response);
+}
+/**
+* Updates the user's email address.
+*
+* @remarks
+* An email will be sent to the original email address (if it was set) that allows to revoke the
+* email address change, in order to protect them from account hijacking.
+*
+* This method is not supported on any {@link User} signed in by {@link Auth} instances
+* created with a {@link @firebase/app#FirebaseServerApp}.
+*
+* Important: this is a security sensitive operation that requires the user to have recently signed
+* in. If this requirement isn't met, ask the user to authenticate again and then call
+* {@link reauthenticateWithCredential}.
+*
+* @param user - The user.
+* @param newEmail - The new email address.
+*
+* Throws "auth/operation-not-allowed" error when
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled.
+* Deprecated - Use {@link verifyBeforeUpdateEmail} instead.
+*
+* @public
+*/
+function updateEmail(user, newEmail) {
+	const userInternal = getModularInstance(user);
+	if (_isFirebaseServerApp(userInternal.auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(userInternal.auth));
+	return updateEmailOrPassword(userInternal, newEmail, null);
+}
+/**
+* Updates the user's password.
+*
+* @remarks
+* Important: this is a security sensitive operation that requires the user to have recently signed
+* in. If this requirement isn't met, ask the user to authenticate again and then call
+* {@link reauthenticateWithCredential}.
+*
+* @param user - The user.
+* @param newPassword - The new password.
+*
+* @public
+*/
+function updatePassword(user, newPassword) {
+	return updateEmailOrPassword(getModularInstance(user), null, newPassword);
+}
+async function updateEmailOrPassword(user, email, password) {
+	const { auth } = user;
+	const request = {
+		idToken: await user.getIdToken(),
+		returnSecureToken: true
+	};
+	if (email) request.email = email;
+	if (password) request.password = password;
+	const response = await _logoutIfInvalidated(user, updateEmailPassword(auth, request));
+	await user._updateTokensIfNecessary(response, true);
+}
 /**
 * @license
 * Copyright 2019 Google LLC
@@ -18296,6 +19160,79 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * limitations under the License.
 */
 /**
+* Parse the `AdditionalUserInfo` from the ID token response.
+*
+*/
+function _fromIdTokenResponse(idTokenResponse) {
+	if (!idTokenResponse) return null;
+	const { providerId } = idTokenResponse;
+	const profile = idTokenResponse.rawUserInfo ? JSON.parse(idTokenResponse.rawUserInfo) : {};
+	const isNewUser = idTokenResponse.isNewUser || idTokenResponse.kind === "identitytoolkit#SignupNewUserResponse";
+	if (!providerId && idTokenResponse?.idToken) {
+		const signInProvider = _parseToken(idTokenResponse.idToken)?.firebase?.["sign_in_provider"];
+		if (signInProvider) return new GenericAdditionalUserInfo(isNewUser, signInProvider !== "anonymous" && signInProvider !== "custom" ? signInProvider : null);
+	}
+	if (!providerId) return null;
+	switch (providerId) {
+		case "facebook.com": return new FacebookAdditionalUserInfo(isNewUser, profile);
+		case "github.com": return new GithubAdditionalUserInfo(isNewUser, profile);
+		case "google.com": return new GoogleAdditionalUserInfo(isNewUser, profile);
+		case "twitter.com": return new TwitterAdditionalUserInfo(isNewUser, profile, idTokenResponse.screenName || null);
+		case "custom":
+		case "anonymous": return new GenericAdditionalUserInfo(isNewUser, null);
+		default: return new GenericAdditionalUserInfo(isNewUser, providerId, profile);
+	}
+}
+var GenericAdditionalUserInfo = class {
+	constructor(isNewUser, providerId, profile = {}) {
+		this.isNewUser = isNewUser;
+		this.providerId = providerId;
+		this.profile = profile;
+	}
+};
+var FederatedAdditionalUserInfoWithUsername = class extends GenericAdditionalUserInfo {
+	constructor(isNewUser, providerId, profile, username) {
+		super(isNewUser, providerId, profile);
+		this.username = username;
+	}
+};
+var FacebookAdditionalUserInfo = class extends GenericAdditionalUserInfo {
+	constructor(isNewUser, profile) {
+		super(isNewUser, "facebook.com", profile);
+	}
+};
+var GithubAdditionalUserInfo = class extends FederatedAdditionalUserInfoWithUsername {
+	constructor(isNewUser, profile) {
+		super(isNewUser, "github.com", profile, typeof profile?.login === "string" ? profile?.login : null);
+	}
+};
+var GoogleAdditionalUserInfo = class extends GenericAdditionalUserInfo {
+	constructor(isNewUser, profile) {
+		super(isNewUser, "google.com", profile);
+	}
+};
+var TwitterAdditionalUserInfo = class extends FederatedAdditionalUserInfoWithUsername {
+	constructor(isNewUser, profile, screenName) {
+		super(isNewUser, "twitter.com", profile, screenName);
+	}
+};
+/**
+* Extracts provider specific {@link AdditionalUserInfo} for the given credential.
+*
+* @param userCredential - The user credential.
+*
+* @public
+*/
+function getAdditionalUserInfo(userCredential) {
+	const { user, _tokenResponse } = userCredential;
+	if (user.isAnonymous && !_tokenResponse) return {
+		providerId: null,
+		isNewUser: false,
+		profile: null
+	};
+	return _fromIdTokenResponse(_tokenResponse);
+}
+/**
 * @license
 * Copyright 2020 Google LLC
 *
@@ -18311,6 +19248,33 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+/**
+* Changes the type of persistence on the {@link Auth} instance for the currently saved
+* `Auth` session and applies this type of persistence for future sign-in requests, including
+* sign-in with redirect requests.
+*
+* @remarks
+* This makes it easy for a user signing in to specify whether their session should be
+* remembered or not. It also makes it easier to never persist the `Auth` state for applications
+* that are shared by other users or have sensitive data.
+*
+* This method does not work in a Node.js environment or with {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @example
+* ```javascript
+* setPersistence(auth, browserSessionPersistence);
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param persistence - The {@link Persistence} to use.
+* @returns A `Promise` that resolves once the persistence change has completed
+*
+* @public
+*/
+function setPersistence(auth, persistence) {
+	return getModularInstance(auth).setPersistence(persistence);
+}
 /**
 * Adds an observer for changes to the signed-in user's ID token.
 *
@@ -18374,6 +19338,32 @@ function onAuthStateChanged(auth, nextOrObserver, error, completed) {
 */
 function signOut(auth) {
 	return getModularInstance(auth).signOut();
+}
+/**
+* Revokes the given access token. Currently only supports Apple OAuth access tokens.
+*
+* @param auth - The {@link Auth} instance.
+* @param token - The Apple OAuth access token.
+*
+* @public
+*/
+function revokeAccessToken(auth, token) {
+	return _castAuth(auth).revokeAccessToken(token);
+}
+/**
+* Deletes and signs out the user.
+*
+* @remarks
+* Important: this is a security-sensitive operation that requires the user to have recently
+* signed in. If this requirement isn't met, ask the user to authenticate again and then call
+* {@link reauthenticateWithCredential}.
+*
+* @param user - The user.
+*
+* @public
+*/
+async function deleteUser(user) {
+	return getModularInstance(user).delete();
 }
 /**
 * @license
@@ -19710,8 +20700,72 @@ function finalizeSignInTotpMfa(auth, request) {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
-_generateCallbackName("rcb");
-new Delay(3e4, 6e4);
+var _JSLOAD_CALLBACK = _generateCallbackName("rcb");
+var NETWORK_TIMEOUT_DELAY = new Delay(3e4, 6e4);
+/**
+* Loader for the GReCaptcha library. There should only ever be one of this.
+*/
+var ReCaptchaLoaderImpl = class {
+	constructor() {
+		this.hostLanguage = "";
+		this.counter = 0;
+		/**
+		* Check for `render()` method. `window.grecaptcha` will exist if the Enterprise
+		* version of the ReCAPTCHA script was loaded by someone else (e.g. App Check) but
+		* `window.grecaptcha.render()` will not. Another load will add it.
+		*/
+		this.librarySeparatelyLoaded = !!_window().grecaptcha?.render;
+	}
+	load(auth, hl = "") {
+		_assert(isHostLanguageValid(hl), auth, "argument-error");
+		if (this.shouldResolveImmediately(hl) && isV2(_window().grecaptcha)) return Promise.resolve(_window().grecaptcha);
+		return new Promise((resolve, reject) => {
+			const networkTimeout = _window().setTimeout(() => {
+				reject(_createError(auth, "network-request-failed"));
+			}, NETWORK_TIMEOUT_DELAY.get());
+			_window()[_JSLOAD_CALLBACK] = () => {
+				_window().clearTimeout(networkTimeout);
+				delete _window()[_JSLOAD_CALLBACK];
+				const recaptcha = _window().grecaptcha;
+				if (!recaptcha || !isV2(recaptcha)) {
+					reject(_createError(auth, "internal-error"));
+					return;
+				}
+				const render = recaptcha.render;
+				recaptcha.render = (container, params) => {
+					const widgetId = render(container, params);
+					this.counter++;
+					return widgetId;
+				};
+				this.hostLanguage = hl;
+				resolve(recaptcha);
+			};
+			_loadJS(`${_recaptchaV2ScriptUrl()}?${querystring({
+				onload: _JSLOAD_CALLBACK,
+				render: "explicit",
+				hl
+			})}`).catch(() => {
+				clearTimeout(networkTimeout);
+				reject(_createError(auth, "internal-error"));
+			});
+		});
+	}
+	clearedOneInstance() {
+		this.counter--;
+	}
+	shouldResolveImmediately(hl) {
+		return !!_window().grecaptcha?.render && (hl === this.hostLanguage || this.counter > 0 || this.librarySeparatelyLoaded);
+	}
+};
+function isHostLanguageValid(hl) {
+	return hl.length <= 6 && /^\s*[a-zA-Z0-9\-]*\s*$/.test(hl);
+}
+var MockReCaptchaLoaderImpl = class {
+	async load(auth) {
+		return new MockReCaptcha(auth);
+	}
+	clearedOneInstance() {}
+};
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -19729,6 +20783,175 @@ new Delay(3e4, 6e4);
 * limitations under the License.
 */
 var RECAPTCHA_VERIFIER_TYPE = "recaptcha";
+var DEFAULT_PARAMS = {
+	theme: "light",
+	type: "image"
+};
+/**
+* An {@link https://www.google.com/recaptcha/ | reCAPTCHA}-based application verifier.
+*
+* @remarks
+* `RecaptchaVerifier` does not work in a Node.js environment.
+*
+* @public
+*/
+var RecaptchaVerifier = class {
+	/**
+	* @param authExtern - The corresponding Firebase {@link Auth} instance.
+	*
+	* @param containerOrId - The reCAPTCHA container parameter.
+	*
+	* @remarks
+	* This has different meaning depending on whether the reCAPTCHA is hidden or visible. For a
+	* visible reCAPTCHA the container must be empty. If a string is used, it has to correspond to
+	* an element ID. The corresponding element must also must be in the DOM at the time of
+	* initialization.
+	*
+	* @param parameters - The optional reCAPTCHA parameters.
+	*
+	* @remarks
+	* Check the reCAPTCHA docs for a comprehensive list. All parameters are accepted except for
+	* the sitekey. Firebase Auth backend provisions a reCAPTCHA for each project and will
+	* configure this upon rendering. For an invisible reCAPTCHA, a size key must have the value
+	* 'invisible'.
+	*/
+	constructor(authExtern, containerOrId, parameters = { ...DEFAULT_PARAMS }) {
+		this.parameters = parameters;
+		/**
+		* The application verifier type.
+		*
+		* @remarks
+		* For a reCAPTCHA verifier, this is 'recaptcha'.
+		*/
+		this.type = RECAPTCHA_VERIFIER_TYPE;
+		this.destroyed = false;
+		this.widgetId = null;
+		this.tokenChangeListeners = /* @__PURE__ */ new Set();
+		this.renderPromise = null;
+		this.recaptcha = null;
+		this.auth = _castAuth(authExtern);
+		this.isInvisible = this.parameters.size === "invisible";
+		_assert(typeof document !== "undefined", this.auth, "operation-not-supported-in-this-environment");
+		const container = typeof containerOrId === "string" ? document.getElementById(containerOrId) : containerOrId;
+		_assert(container, this.auth, "argument-error");
+		this.container = container;
+		this.parameters.callback = this.makeTokenCallback(this.parameters.callback);
+		this._recaptchaLoader = this.auth.settings.appVerificationDisabledForTesting ? new MockReCaptchaLoaderImpl() : new ReCaptchaLoaderImpl();
+		this.validateStartingState();
+	}
+	/**
+	* Waits for the user to solve the reCAPTCHA and resolves with the reCAPTCHA token.
+	*
+	* @returns A Promise for the reCAPTCHA token.
+	*/
+	async verify() {
+		this.assertNotDestroyed();
+		const id = await this.render();
+		const recaptcha = this.getAssertedRecaptcha();
+		const response = recaptcha.getResponse(id);
+		if (response) return response;
+		return new Promise((resolve) => {
+			const tokenChange = (token) => {
+				if (!token) return;
+				this.tokenChangeListeners.delete(tokenChange);
+				resolve(token);
+			};
+			this.tokenChangeListeners.add(tokenChange);
+			if (this.isInvisible) recaptcha.execute(id);
+		});
+	}
+	/**
+	* Renders the reCAPTCHA widget on the page.
+	*
+	* @returns A Promise that resolves with the reCAPTCHA widget ID.
+	*/
+	render() {
+		try {
+			this.assertNotDestroyed();
+		} catch (e) {
+			return Promise.reject(e);
+		}
+		if (this.renderPromise) return this.renderPromise;
+		this.renderPromise = this.makeRenderPromise().catch((e) => {
+			this.renderPromise = null;
+			throw e;
+		});
+		return this.renderPromise;
+	}
+	/** @internal */
+	_reset() {
+		this.assertNotDestroyed();
+		if (this.widgetId !== null) this.getAssertedRecaptcha().reset(this.widgetId);
+	}
+	/**
+	* Clears the reCAPTCHA widget from the page and destroys the instance.
+	*/
+	clear() {
+		this.assertNotDestroyed();
+		this.destroyed = true;
+		this._recaptchaLoader.clearedOneInstance();
+		if (!this.isInvisible) this.container.childNodes.forEach((node) => {
+			this.container.removeChild(node);
+		});
+	}
+	validateStartingState() {
+		_assert(!this.parameters.sitekey, this.auth, "argument-error");
+		_assert(this.isInvisible || !this.container.hasChildNodes(), this.auth, "argument-error");
+		_assert(typeof document !== "undefined", this.auth, "operation-not-supported-in-this-environment");
+	}
+	makeTokenCallback(existing) {
+		return (token) => {
+			this.tokenChangeListeners.forEach((listener) => listener(token));
+			if (typeof existing === "function") existing(token);
+			else if (typeof existing === "string") {
+				const globalFunc = _window()[existing];
+				if (typeof globalFunc === "function") globalFunc(token);
+			}
+		};
+	}
+	assertNotDestroyed() {
+		_assert(!this.destroyed, this.auth, "internal-error");
+	}
+	async makeRenderPromise() {
+		await this.init();
+		if (!this.widgetId) {
+			let container = this.container;
+			if (!this.isInvisible) {
+				const guaranteedEmpty = document.createElement("div");
+				container.appendChild(guaranteedEmpty);
+				container = guaranteedEmpty;
+			}
+			this.widgetId = this.getAssertedRecaptcha().render(container, this.parameters);
+		}
+		return this.widgetId;
+	}
+	async init() {
+		_assert(_isHttpOrHttps() && !_isWorker(), this.auth, "internal-error");
+		await domReady();
+		this.recaptcha = await this._recaptchaLoader.load(this.auth, this.auth.languageCode || void 0);
+		const siteKey = await getRecaptchaParams(this.auth);
+		_assert(siteKey, this.auth, "internal-error");
+		this.parameters.sitekey = siteKey;
+	}
+	getAssertedRecaptcha() {
+		_assert(this.recaptcha, this.auth, "internal-error");
+		return this.recaptcha;
+	}
+};
+function domReady() {
+	let resolver = null;
+	return new Promise((resolve) => {
+		if (document.readyState === "complete") {
+			resolve();
+			return;
+		}
+		resolver = () => resolve();
+		window.addEventListener("load", resolver);
+	}).catch((e) => {
+		if (resolver) window.removeEventListener("load", resolver);
+		throw e;
+	});
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -19745,6 +20968,74 @@ var RECAPTCHA_VERIFIER_TYPE = "recaptcha";
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+var ConfirmationResultImpl = class {
+	constructor(verificationId, onConfirmation) {
+		this.verificationId = verificationId;
+		this.onConfirmation = onConfirmation;
+	}
+	confirm(verificationCode) {
+		const authCredential = PhoneAuthCredential._fromVerification(this.verificationId, verificationCode);
+		return this.onConfirmation(authCredential);
+	}
+};
+/**
+* Asynchronously signs in using a phone number.
+*
+* @remarks
+* This method sends a code via SMS to the given
+* phone number, and returns a {@link ConfirmationResult}. After the user
+* provides the code sent to their phone, call {@link ConfirmationResult.confirm}
+* with the code to sign the user in.
+*
+* For abuse prevention, this method requires a {@link ApplicationVerifier}.
+* This SDK includes an implementation based on reCAPTCHA v2, {@link RecaptchaVerifier}.
+* This function can work on other platforms that do not support the
+* {@link RecaptchaVerifier} (like React Native), but you need to use a
+* third-party {@link ApplicationVerifier} implementation.
+*
+* If you've enabled project-level reCAPTCHA Enterprise bot protection in
+* Enforce mode, you can omit the {@link ApplicationVerifier}.
+*
+* This method does not work in a Node.js environment or with {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @example
+* ```javascript
+* // 'recaptcha-container' is the ID of an element in the DOM.
+* const applicationVerifier = new firebase.auth.RecaptchaVerifier('recaptcha-container');
+* const confirmationResult = await signInWithPhoneNumber(auth, phoneNumber, applicationVerifier);
+* // Obtain a verificationCode from the user.
+* const credential = await confirmationResult.confirm(verificationCode);
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param phoneNumber - The user's phone number in E.164 format (e.g. +16505550101).
+* @param appVerifier - The {@link ApplicationVerifier}.
+*
+* @public
+*/
+async function signInWithPhoneNumber(auth, phoneNumber, appVerifier) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	return new ConfirmationResultImpl(await _verifyPhoneNumber(authInternal, phoneNumber, getModularInstance(appVerifier)), (cred) => signInWithCredential(authInternal, cred));
+}
+/**
+* Links the user account with the given phone number.
+*
+* @remarks
+* This method does not work in a Node.js environment.
+*
+* @param user - The user.
+* @param phoneNumber - The user's phone number in E.164 format (e.g. +16505550101).
+* @param appVerifier - The {@link ApplicationVerifier}.
+*
+* @public
+*/
+async function linkWithPhoneNumber(user, phoneNumber, appVerifier) {
+	const userInternal = getModularInstance(user);
+	await _assertLinkedStatus(false, userInternal, "phone");
+	return new ConfirmationResultImpl(await _verifyPhoneNumber(userInternal.auth, phoneNumber, getModularInstance(appVerifier)), (cred) => linkWithCredential(userInternal, cred));
+}
 /**
 * Returns a verification ID to be used in conjunction with the SMS code that is sent.
 *
@@ -20273,6 +21564,37 @@ async function signInWithPopup(auth, provider, resolver) {
 	return new PopupOperation(authInternal, "signInViaPopup", provider, _withDefaultResolver(authInternal, resolver)).executeNotNull();
 }
 /**
+* Links the authenticated provider to the user account using a pop-up based OAuth flow.
+*
+* @remarks
+* If the linking is successful, the returned result will contain the user and the provider's credential.
+*
+* This method does not work in a Node.js environment.
+*
+* @example
+* ```javascript
+* // Sign in using some other provider.
+* const result = await signInWithEmailAndPassword(auth, email, password);
+* // Link using a popup.
+* const provider = new FacebookAuthProvider();
+* await linkWithPopup(result.user, provider);
+* ```
+*
+* @param user - The user.
+* @param provider - The provider to authenticate. The provider has to be an {@link OAuthProvider}.
+* Non-OAuth providers like {@link EmailAuthProvider} will throw an error.
+* @param resolver - An instance of {@link PopupRedirectResolver}, optional
+* if already supplied to {@link initializeAuth} or provided by {@link getAuth}.
+*
+* @public
+*/
+async function linkWithPopup(user, provider, resolver) {
+	const userInternal = getModularInstance(user);
+	_assertInstanceOf(userInternal.auth, provider, FederatedAuthProvider);
+	const resolverInternal = _withDefaultResolver(userInternal.auth, resolver);
+	return new PopupOperation(userInternal.auth, "linkViaPopup", provider, resolverInternal, userInternal).executeNotNull();
+}
+/**
 * Popup event manager. Handles the popup's entire lifecycle; listens to auth
 * events
 *
@@ -20421,6 +21743,9 @@ async function _getAndClearPendingRedirectStatus(resolver, auth) {
 	await persistence._remove(key);
 	return hasPendingRedirect;
 }
+async function _setPendingRedirectStatus(resolver, auth) {
+	return resolverPersistence(resolver)._set(pendingRedirectKey(auth), "true");
+}
 function _overrideRedirectResult(auth, result) {
 	redirectOutcomeMap.set(auth._key(), result);
 }
@@ -20446,6 +21771,151 @@ function pendingRedirectKey(auth) {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+/**
+* Authenticates a Firebase client using a full-page redirect flow.
+*
+* @remarks
+* To handle the results and errors for this operation, refer to {@link getRedirectResult}.
+* Follow the {@link https://firebase.google.com/docs/auth/web/redirect-best-practices
+* | best practices} when using {@link signInWithRedirect}.
+*
+* This method does not work in a Node.js environment or with {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @example
+* ```javascript
+* // Sign in using a redirect.
+* const provider = new FacebookAuthProvider();
+* // You can add additional scopes to the provider:
+* provider.addScope('user_birthday');
+* // Start a sign in process for an unauthenticated user.
+* await signInWithRedirect(auth, provider);
+* // This will trigger a full page redirect away from your app
+*
+* // After returning from the redirect when your app initializes you can obtain the result
+* const result = await getRedirectResult(auth);
+* if (result) {
+*   // This is the signed-in user
+*   const user = result.user;
+*   // This gives you a Facebook Access Token.
+*   const credential = provider.credentialFromResult(auth, result);
+*   const token = credential.accessToken;
+* }
+* // As this API can be used for sign-in, linking and reauthentication,
+* // check the operationType to determine what triggered this redirect
+* // operation.
+* const operationType = result.operationType;
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param provider - The provider to authenticate. The provider has to be an {@link OAuthProvider}.
+* Non-OAuth providers like {@link EmailAuthProvider} will throw an error.
+* @param resolver - An instance of {@link PopupRedirectResolver}, optional
+* if already supplied to {@link initializeAuth} or provided by {@link getAuth}.
+*
+* @public
+*/
+function signInWithRedirect(auth, provider, resolver) {
+	return _signInWithRedirect(auth, provider, resolver);
+}
+async function _signInWithRedirect(auth, provider, resolver) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	_assertInstanceOf(auth, provider, FederatedAuthProvider);
+	await authInternal._initializationPromise;
+	const resolverInternal = _withDefaultResolver(authInternal, resolver);
+	await _setPendingRedirectStatus(resolverInternal, authInternal);
+	return resolverInternal._openRedirect(authInternal, provider, "signInViaRedirect");
+}
+/**
+* Links the {@link OAuthProvider} to the user account using a full-page redirect flow.
+* @remarks
+* To handle the results and errors for this operation, refer to {@link getRedirectResult}.
+* Follow the {@link https://firebase.google.com/docs/auth/web/redirect-best-practices
+* | best practices} when using {@link linkWithRedirect}.
+*
+* This method does not work in a Node.js environment or with {@link Auth} instances
+* created with a {@link @firebase/app#FirebaseServerApp}.
+*
+* @example
+* ```javascript
+* // Sign in using some other provider.
+* const result = await signInWithEmailAndPassword(auth, email, password);
+* // Link using a redirect.
+* const provider = new FacebookAuthProvider();
+* await linkWithRedirect(result.user, provider);
+* // This will trigger a full page redirect away from your app
+*
+* // After returning from the redirect when your app initializes you can obtain the result
+* const result = await getRedirectResult(auth);
+* ```
+*
+* @param user - The user.
+* @param provider - The provider to authenticate. The provider has to be an {@link OAuthProvider}.
+* Non-OAuth providers like {@link EmailAuthProvider} will throw an error.
+* @param resolver - An instance of {@link PopupRedirectResolver}, optional
+* if already supplied to {@link initializeAuth} or provided by {@link getAuth}.
+*
+* @public
+*/
+function linkWithRedirect(user, provider, resolver) {
+	return _linkWithRedirect(user, provider, resolver);
+}
+async function _linkWithRedirect(user, provider, resolver) {
+	const userInternal = getModularInstance(user);
+	_assertInstanceOf(userInternal.auth, provider, FederatedAuthProvider);
+	await userInternal.auth._initializationPromise;
+	const resolverInternal = _withDefaultResolver(userInternal.auth, resolver);
+	await _assertLinkedStatus(false, userInternal, provider.providerId);
+	await _setPendingRedirectStatus(resolverInternal, userInternal.auth);
+	const eventId = await prepareUserForRedirect(userInternal);
+	return resolverInternal._openRedirect(userInternal.auth, provider, "linkViaRedirect", eventId);
+}
+/**
+* Returns a {@link UserCredential} from the redirect-based sign-in flow.
+*
+* @remarks
+* If sign-in succeeded, returns the signed in user. If sign-in was unsuccessful, fails with an
+* error. If no redirect operation was called, returns `null`.
+*
+* This method does not work in a Node.js environment or with {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* @example
+* ```javascript
+* // Sign in using a redirect.
+* const provider = new FacebookAuthProvider();
+* // You can add additional scopes to the provider:
+* provider.addScope('user_birthday');
+* // Start a sign in process for an unauthenticated user.
+* await signInWithRedirect(auth, provider);
+* // This will trigger a full page redirect away from your app
+*
+* // After returning from the redirect when your app initializes you can obtain the result
+* const result = await getRedirectResult(auth);
+* if (result) {
+*   // This is the signed-in user
+*   const user = result.user;
+*   // This gives you a Facebook Access Token.
+*   const credential = provider.credentialFromResult(auth, result);
+*   const token = credential.accessToken;
+* }
+* // As this API can be used for sign-in, linking and reauthentication,
+* // check the operationType to determine what triggered this redirect
+* // operation.
+* const operationType = result.operationType;
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param resolver - An instance of {@link PopupRedirectResolver}, optional
+* if already supplied to {@link initializeAuth} or provided by {@link getAuth}.
+*
+* @public
+*/
+async function getRedirectResult(auth, resolver) {
+	await _castAuth(auth)._initializationPromise;
+	return _getRedirectResult(auth, resolver, false);
+}
 async function _getRedirectResult(auth, resolverExtern, bypassAuthState = false) {
 	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
 	const authInternal = _castAuth(auth);
@@ -20456,6 +21926,13 @@ async function _getRedirectResult(auth, resolverExtern, bypassAuthState = false)
 		await authInternal._setRedirectUser(null, resolverExtern);
 	}
 	return result;
+}
+async function prepareUserForRedirect(user) {
+	const eventId = _generateEventId(`${user.uid}:::`);
+	user._redirectEventId = eventId;
+	await user.auth._setRedirectUser(user);
+	await user.auth._persistUserIfCurrent(user);
+	return eventId;
 }
 /**
 * @license
@@ -54547,6 +56024,661 @@ async function testConnection() {
 	}
 }
 testConnection();
+// node_modules/@capacitor/core/dist/index.js
+/*! Capacitor: https://capacitorjs.com/ - MIT License */
+var ExceptionCode;
+(function(ExceptionCode) {
+	/**
+	* API is not implemented.
+	*
+	* This usually means the API can't be used because it is not implemented for
+	* the current platform.
+	*/
+	ExceptionCode["Unimplemented"] = "UNIMPLEMENTED";
+	/**
+	* API is not available.
+	*
+	* This means the API can't be used right now because:
+	*   - it is currently missing a prerequisite, such as network connectivity
+	*   - it requires a particular platform or browser version
+	*/
+	ExceptionCode["Unavailable"] = "UNAVAILABLE";
+})(ExceptionCode || (ExceptionCode = {}));
+var CapacitorException = class extends Error {
+	constructor(message, code, data) {
+		super(message);
+		this.message = message;
+		this.code = code;
+		this.data = data;
+	}
+};
+var getPlatformId = (win) => {
+	var _a, _b;
+	if (win === null || win === void 0 ? void 0 : win.androidBridge) return "android";
+	else if ((_b = (_a = win === null || win === void 0 ? void 0 : win.webkit) === null || _a === void 0 ? void 0 : _a.messageHandlers) === null || _b === void 0 ? void 0 : _b.bridge) return "ios";
+	else return "web";
+};
+var createCapacitor = (win) => {
+	const capCustomPlatform = win.CapacitorCustomPlatform || null;
+	const cap = win.Capacitor || {};
+	const Plugins = cap.Plugins = cap.Plugins || {};
+	const getPlatform = () => {
+		return capCustomPlatform !== null ? capCustomPlatform.name : getPlatformId(win);
+	};
+	const isNativePlatform = () => getPlatform() !== "web";
+	const isPluginAvailable = (pluginName) => {
+		const plugin = registeredPlugins.get(pluginName);
+		if (plugin === null || plugin === void 0 ? void 0 : plugin.platforms.has(getPlatform())) return true;
+		if (getPluginHeader(pluginName)) return true;
+		return false;
+	};
+	const getPluginHeader = (pluginName) => {
+		var _a;
+		return (_a = cap.PluginHeaders) === null || _a === void 0 ? void 0 : _a.find((h) => h.name === pluginName);
+	};
+	const handleError = (err) => win.console.error(err);
+	const registeredPlugins = /* @__PURE__ */ new Map();
+	const registerPlugin = (pluginName, jsImplementations = {}) => {
+		const registeredPlugin = registeredPlugins.get(pluginName);
+		if (registeredPlugin) {
+			console.warn(`Capacitor plugin "${pluginName}" already registered. Cannot register plugins twice.`);
+			return registeredPlugin.proxy;
+		}
+		const platform = getPlatform();
+		const pluginHeader = getPluginHeader(pluginName);
+		let jsImplementation;
+		const loadPluginImplementation = async () => {
+			if (!jsImplementation && platform in jsImplementations) jsImplementation = typeof jsImplementations[platform] === "function" ? jsImplementation = await jsImplementations[platform]() : jsImplementation = jsImplementations[platform];
+			else if (capCustomPlatform !== null && !jsImplementation && "web" in jsImplementations) jsImplementation = typeof jsImplementations["web"] === "function" ? jsImplementation = await jsImplementations["web"]() : jsImplementation = jsImplementations["web"];
+			return jsImplementation;
+		};
+		const createPluginMethod = (impl, prop) => {
+			var _a, _b;
+			if (pluginHeader) {
+				const methodHeader = pluginHeader === null || pluginHeader === void 0 ? void 0 : pluginHeader.methods.find((m) => prop === m.name);
+				if (methodHeader) {
+					if (methodHeader.rtype === "promise") return (options) => cap.nativePromise(pluginName, prop.toString(), options);
+					else return (options, callback) => cap.nativeCallback(pluginName, prop.toString(), options, callback);
+				} else if (impl) return (_a = impl[prop]) === null || _a === void 0 ? void 0 : _a.bind(impl);
+			} else if (impl) return (_b = impl[prop]) === null || _b === void 0 ? void 0 : _b.bind(impl);
+			else throw new CapacitorException(`"${pluginName}" plugin is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+		};
+		const createPluginMethodWrapper = (prop) => {
+			let remove;
+			const wrapper = (...args) => {
+				const p = loadPluginImplementation().then((impl) => {
+					const fn = createPluginMethod(impl, prop);
+					if (fn) {
+						const p = fn(...args);
+						remove = p === null || p === void 0 ? void 0 : p.remove;
+						return p;
+					} else throw new CapacitorException(`"${pluginName}.${prop}()" is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+				});
+				if (prop === "addListener") p.remove = async () => remove();
+				return p;
+			};
+			wrapper.toString = () => `${prop.toString()}() { [capacitor code] }`;
+			Object.defineProperty(wrapper, "name", {
+				value: prop,
+				writable: false,
+				configurable: false
+			});
+			return wrapper;
+		};
+		const addListener = createPluginMethodWrapper("addListener");
+		const removeListener = createPluginMethodWrapper("removeListener");
+		const addListenerNative = (eventName, callback) => {
+			const call = addListener({ eventName }, callback);
+			const remove = async () => {
+				const callbackId = await call;
+				removeListener({
+					eventName,
+					callbackId
+				}, callback);
+			};
+			const p = new Promise((resolve) => call.then(() => resolve({ remove })));
+			p.remove = async () => {
+				console.warn(`Using addListener() without 'await' is deprecated.`);
+				await remove();
+			};
+			return p;
+		};
+		const proxy = new Proxy({}, { get(_, prop) {
+			switch (prop) {
+				case "$$typeof": return;
+				case "toJSON": return () => ({});
+				case "addListener": return pluginHeader ? addListenerNative : addListener;
+				case "removeListener": return removeListener;
+				default: return createPluginMethodWrapper(prop);
+			}
+		} });
+		Plugins[pluginName] = proxy;
+		registeredPlugins.set(pluginName, {
+			name: pluginName,
+			proxy,
+			platforms: /* @__PURE__ */ new Set([...Object.keys(jsImplementations), ...pluginHeader ? [platform] : []])
+		});
+		return proxy;
+	};
+	if (!cap.convertFileSrc) cap.convertFileSrc = (filePath) => filePath;
+	cap.getPlatform = getPlatform;
+	cap.handleError = handleError;
+	cap.isNativePlatform = isNativePlatform;
+	cap.isPluginAvailable = isPluginAvailable;
+	cap.registerPlugin = registerPlugin;
+	cap.Exception = CapacitorException;
+	cap.DEBUG = !!cap.DEBUG;
+	cap.isLoggingEnabled = !!cap.isLoggingEnabled;
+	return cap;
+};
+var initCapacitorGlobal = (win) => win.Capacitor = createCapacitor(win);
+var Capacitor = /*#__PURE__*/ initCapacitorGlobal(typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : {});
+var registerPlugin = Capacitor.registerPlugin;
+/**
+* Base class web plugins should extend.
+*/
+var WebPlugin = class {
+	constructor() {
+		this.listeners = {};
+		this.retainedEventArguments = {};
+		this.windowListeners = {};
+	}
+	addListener(eventName, listenerFunc) {
+		let firstListener = false;
+		if (!this.listeners[eventName]) {
+			this.listeners[eventName] = [];
+			firstListener = true;
+		}
+		this.listeners[eventName].push(listenerFunc);
+		const windowListener = this.windowListeners[eventName];
+		if (windowListener && !windowListener.registered) this.addWindowListener(windowListener);
+		if (firstListener) this.sendRetainedArgumentsForEvent(eventName);
+		const remove = async () => this.removeListener(eventName, listenerFunc);
+		return Promise.resolve({ remove });
+	}
+	async removeAllListeners() {
+		this.listeners = {};
+		for (const listener in this.windowListeners) this.removeWindowListener(this.windowListeners[listener]);
+		this.windowListeners = {};
+	}
+	notifyListeners(eventName, data, retainUntilConsumed) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) {
+			if (retainUntilConsumed) {
+				let args = this.retainedEventArguments[eventName];
+				if (!args) args = [];
+				args.push(data);
+				this.retainedEventArguments[eventName] = args;
+			}
+			return;
+		}
+		listeners.forEach((listener) => listener(data));
+	}
+	hasListeners(eventName) {
+		var _a;
+		return !!((_a = this.listeners[eventName]) === null || _a === void 0 ? void 0 : _a.length);
+	}
+	registerWindowListener(windowEventName, pluginEventName) {
+		this.windowListeners[pluginEventName] = {
+			registered: false,
+			windowEventName,
+			pluginEventName,
+			handler: (event) => {
+				this.notifyListeners(pluginEventName, event);
+			}
+		};
+	}
+	unimplemented(msg = "not implemented") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unimplemented);
+	}
+	unavailable(msg = "not available") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unavailable);
+	}
+	async removeListener(eventName, listenerFunc) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) return;
+		const index = listeners.indexOf(listenerFunc);
+		this.listeners[eventName].splice(index, 1);
+		if (!this.listeners[eventName].length) this.removeWindowListener(this.windowListeners[eventName]);
+	}
+	addWindowListener(handle) {
+		window.addEventListener(handle.windowEventName, handle.handler);
+		handle.registered = true;
+	}
+	removeWindowListener(handle) {
+		if (!handle) return;
+		window.removeEventListener(handle.windowEventName, handle.handler);
+		handle.registered = false;
+	}
+	sendRetainedArgumentsForEvent(eventName) {
+		const args = this.retainedEventArguments[eventName];
+		if (!args) return;
+		delete this.retainedEventArguments[eventName];
+		args.forEach((arg) => {
+			this.notifyListeners(eventName, arg);
+		});
+	}
+};
+/******** END WEB VIEW PLUGIN ********/
+/******** COOKIES PLUGIN ********/
+/**
+* Safely web encode a string value (inspired by js-cookie)
+* @param str The string value to encode
+*/
+var encode = (str) => encodeURIComponent(str).replace(/%(2[346B]|5E|60|7C)/g, decodeURIComponent).replace(/[()]/g, escape);
+/**
+* Safely web decode a string value (inspired by js-cookie)
+* @param str The string value to decode
+*/
+var decode = (str) => str.replace(/(%[\dA-F]{2})+/gi, decodeURIComponent);
+var CapacitorCookiesPluginWeb = class extends WebPlugin {
+	async getCookies() {
+		const cookies = document.cookie;
+		const cookieMap = {};
+		cookies.split(";").forEach((cookie) => {
+			if (cookie.length <= 0) return;
+			let [key, value] = cookie.replace(/=/, "CAP_COOKIE").split("CAP_COOKIE");
+			key = decode(key).trim();
+			value = decode(value).trim();
+			cookieMap[key] = value;
+		});
+		return cookieMap;
+	}
+	async setCookie(options) {
+		try {
+			const encodedKey = encode(options.key);
+			const encodedValue = encode(options.value);
+			const expires = options.expires ? `; expires=${options.expires.replace("expires=", "")}` : "";
+			const path = (options.path || "/").replace("path=", "");
+			const domain = options.url != null && options.url.length > 0 ? `domain=${options.url}` : "";
+			document.cookie = `${encodedKey}=${encodedValue || ""}${expires}; path=${path}; ${domain};`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async deleteCookie(options) {
+		try {
+			document.cookie = `${options.key}=; Max-Age=0`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearCookies() {
+		try {
+			const cookies = document.cookie.split(";") || [];
+			for (const cookie of cookies) document.cookie = cookie.replace(/^ +/, "").replace(/=.*/, `=;expires=${(/* @__PURE__ */ new Date()).toUTCString()};path=/`);
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearAllCookies() {
+		try {
+			await this.clearCookies();
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+};
+registerPlugin("CapacitorCookies", { web: () => new CapacitorCookiesPluginWeb() });
+/**
+* Read in a Blob value and return it as a base64 string
+* @param blob The blob value to convert to a base64 string
+*/
+var readBlobAsBase64 = async (blob) => new Promise((resolve, reject) => {
+	const reader = new FileReader();
+	reader.onload = () => {
+		const base64String = reader.result;
+		resolve(base64String.indexOf(",") >= 0 ? base64String.split(",")[1] : base64String);
+	};
+	reader.onerror = (error) => reject(error);
+	reader.readAsDataURL(blob);
+});
+/**
+* Normalize an HttpHeaders map by lowercasing all of the values
+* @param headers The HttpHeaders object to normalize
+*/
+var normalizeHttpHeaders = (headers = {}) => {
+	const originalKeys = Object.keys(headers);
+	return Object.keys(headers).map((k) => k.toLocaleLowerCase()).reduce((acc, key, index) => {
+		acc[key] = headers[originalKeys[index]];
+		return acc;
+	}, {});
+};
+/**
+* Builds a string of url parameters that
+* @param params A map of url parameters
+* @param shouldEncode true if you should encodeURIComponent() the values (true by default)
+*/
+var buildUrlParams = (params, shouldEncode = true) => {
+	if (!params) return null;
+	return Object.entries(params).reduce((accumulator, entry) => {
+		const [key, value] = entry;
+		let encodedValue;
+		let item;
+		if (Array.isArray(value)) {
+			item = "";
+			value.forEach((str) => {
+				encodedValue = shouldEncode ? encodeURIComponent(str) : str;
+				item += `${key}=${encodedValue}&`;
+			});
+			item.slice(0, -1);
+		} else {
+			encodedValue = shouldEncode ? encodeURIComponent(value) : value;
+			item = `${key}=${encodedValue}`;
+		}
+		return `${accumulator}&${item}`;
+	}, "").substr(1);
+};
+/**
+* Build the RequestInit object based on the options passed into the initial request
+* @param options The Http plugin options
+* @param extra Any extra RequestInit values
+*/
+var buildRequestInit = (options, extra = {}) => {
+	const output = Object.assign({
+		method: options.method || "GET",
+		headers: options.headers
+	}, extra);
+	const type = normalizeHttpHeaders(options.headers)["content-type"] || "";
+	if (typeof options.data === "string") output.body = options.data;
+	else if (type.includes("application/x-www-form-urlencoded")) {
+		const params = new URLSearchParams();
+		for (const [key, value] of Object.entries(options.data || {})) params.set(key, value);
+		output.body = params.toString();
+	} else if (type.includes("multipart/form-data") || options.data instanceof FormData) {
+		const form = new FormData();
+		if (options.data instanceof FormData) options.data.forEach((value, key) => {
+			form.append(key, value);
+		});
+		else for (const key of Object.keys(options.data)) form.append(key, options.data[key]);
+		output.body = form;
+		const headers = new Headers(output.headers);
+		headers.delete("content-type");
+		output.headers = headers;
+	} else if (type.includes("application/json") || typeof options.data === "object") output.body = JSON.stringify(options.data);
+	return output;
+};
+var CapacitorHttpPluginWeb = class extends WebPlugin {
+	/**
+	* Perform an Http request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async request(options) {
+		const requestInit = buildRequestInit(options, options.webFetchExtra);
+		const urlParams = buildUrlParams(options.params, options.shouldEncodeUrlParams);
+		const url = urlParams ? `${options.url}?${urlParams}` : options.url;
+		const response = await fetch(url, requestInit);
+		const contentType = response.headers.get("content-type") || "";
+		let { responseType = "text" } = response.ok ? options : {};
+		if (contentType.includes("application/json")) responseType = "json";
+		let data;
+		let blob;
+		switch (responseType) {
+			case "arraybuffer":
+			case "blob":
+				blob = await response.blob();
+				data = await readBlobAsBase64(blob);
+				break;
+			case "json":
+				data = await response.json();
+				break;
+			default: data = await response.text();
+		}
+		const headers = {};
+		response.headers.forEach((value, key) => {
+			headers[key] = value;
+		});
+		return {
+			data,
+			headers,
+			status: response.status,
+			url: response.url
+		};
+	}
+	/**
+	* Perform an Http GET request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async get(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "GET" }));
+	}
+	/**
+	* Perform an Http POST request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async post(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "POST" }));
+	}
+	/**
+	* Perform an Http PUT request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async put(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PUT" }));
+	}
+	/**
+	* Perform an Http PATCH request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async patch(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PATCH" }));
+	}
+	/**
+	* Perform an Http DELETE request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async delete(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "DELETE" }));
+	}
+};
+registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
+// node_modules/@capacitor-firebase/authentication/dist/esm/definitions.js
+/**
+* @since 5.2.0
+*/
+var Persistence;
+(function(Persistence) {
+	/**
+	* Long term persistence using IndexedDB.
+	*
+	* @since 5.2.0
+	*/
+	Persistence["IndexedDbLocal"] = "INDEXED_DB_LOCAL";
+	/**
+	* No persistence.
+	*
+	* @since 5.2.0
+	*/
+	Persistence["InMemory"] = "IN_MEMORY";
+	/**
+	* Long term persistence using local storage.
+	*
+	* @since 5.2.0
+	*/
+	Persistence["BrowserLocal"] = "BROWSER_LOCAL";
+	/**
+	* Temporary persistence using session storage.
+	*
+	* @since 5.2.0
+	*/
+	Persistence["BrowserSession"] = "BROWSER_SESSION";
+})(Persistence || (Persistence = {}));
+var ProviderId;
+(function(ProviderId) {
+	ProviderId["APPLE"] = "apple.com";
+	ProviderId["FACEBOOK"] = "facebook.com";
+	ProviderId["GAME_CENTER"] = "gc.apple.com";
+	ProviderId["GITHUB"] = "github.com";
+	ProviderId["GOOGLE"] = "google.com";
+	ProviderId["MICROSOFT"] = "microsoft.com";
+	ProviderId["PLAY_GAMES"] = "playgames.google.com";
+	ProviderId["TWITTER"] = "twitter.com";
+	ProviderId["YAHOO"] = "yahoo.com";
+	ProviderId["PASSWORD"] = "password";
+	ProviderId["PHONE"] = "phone";
+})(ProviderId || (ProviderId = {}));
+// \0vite/preload-helper.js
+var scriptRel = "modulepreload";
+var assetsURL = function(dep) {
+	return "/" + dep;
+};
+var seen = {};
+var failedCssLinks = {};
+var isCssPreloadUrl = function isCssPreloadUrl(url) {
+	return url.pathname.endsWith(".css");
+};
+var preloadOnce = function preloadOnce(seen, href, preload) {
+	if (href in seen) return seen[href];
+	const promise = preload();
+	if (!promise) {
+		seen[href] = void 0;
+		return;
+	}
+	const preloadPromise = promise.then(() => {
+		seen[href] = void 0;
+	}, (err) => {
+		delete seen[href];
+		throw err;
+	});
+	seen[href] = preloadPromise;
+	return preloadPromise;
+};
+var __vitePreload = function preload(baseModule, deps, importerUrl) {
+	let promise = Promise.resolve();
+	if (deps && deps.length > 0) {
+		let preloadedHrefs;
+		const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
+		const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
+		function allSettled(promises) {
+			return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
+				status: "fulfilled",
+				value
+			}), (reason) => ({
+				status: "rejected",
+				reason
+			}))));
+		}
+		function importMetaResolve(specifier) {
+			if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
+			return new URL(
+				specifier,
+				/** #__KEEP__ */
+				import.meta.url
+			);
+		}
+		promise = allSettled(deps.map((depString) => {
+			depString = assetsURL(depString, importerUrl);
+			const dep = importMetaResolve(depString);
+			const isCss = isCssPreloadUrl(dep);
+			return preloadOnce(seen, dep.href, () => {
+				if (preloadedHrefs === void 0) {
+					preloadedHrefs = {
+						all: /* @__PURE__ */ new Set(),
+						styles: /* @__PURE__ */ new Set()
+					};
+					const links = document.getElementsByTagName("link");
+					for (let i = links.length - 1; i >= 0; i--) {
+						const link = links[i];
+						preloadedHrefs.all.add(link.href);
+						if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
+					}
+				}
+				const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
+				const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
+				if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
+				const link = document.createElement("link");
+				link.rel = isCss ? "stylesheet" : scriptRel;
+				if (!isCss) link.as = "script";
+				link.crossOrigin = "";
+				link.href = dep.href;
+				if (cspNonce) link.setAttribute("nonce", cspNonce);
+				if (failedCssLink) delete failedCssLinks[dep.href];
+				if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
+				else document.head.appendChild(link);
+				if (isCss) return new Promise((res, rej) => {
+					const handleSettle = (e) => {
+						link.removeEventListener("load", handleSettle);
+						link.removeEventListener("error", handleSettle);
+						if (e.type === "error") {
+							failedCssLinks[dep.href] = link;
+							rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
+						} else res(e);
+					};
+					link.addEventListener("load", handleSettle);
+					link.addEventListener("error", handleSettle);
+				});
+			});
+		}).filter((p) => p !== void 0));
+	}
+	function handlePreloadError(err) {
+		const e = new Event("vite:preloadError", { cancelable: true });
+		e.payload = err;
+		window.dispatchEvent(e);
+		if (!e.defaultPrevented) throw err;
+	}
+	return promise.then((res) => {
+		for (const item of res || []) {
+			if (item.status !== "rejected") continue;
+			handlePreloadError(item.reason);
+		}
+		return baseModule().catch(handlePreloadError);
+	});
+};
+var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
+// node_modules/@capacitor-firebase/authentication/dist/esm/index.js
+var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreloadThunk(() => import("./web-BEfVOHF2.js").then((m) => () => new m.FirebaseAuthenticationWeb()), []) });
+// src/services/nativeAuth.ts
+function formatNativeAuthError(error, fallbackMessage) {
+	const rawMessage = error instanceof Error ? error.message : String(error ?? "");
+	const lower = rawMessage.toLowerCase();
+	if (lower.includes("cancel")) return /* @__PURE__ */ new Error("تم إلغاء تسجيل الدخول بحساب Google.");
+	if (rawMessage.includes("10:") || lower.includes("developer_error") || lower.includes("statuscode=10")) return /* @__PURE__ */ new Error("يلزم ربط بصمة SHA-1 وملف google-services.json لتطبيق com.yalitrade.app في Firebase Console لتفعيل تسجيل الدخول الأصلي بـ Google على Android.");
+	if (lower.includes("unauthorized-domain")) return /* @__PURE__ */ new Error("النطاق غير مصرّح به في Firebase. تأكد من تثبيت آخر نسخة APK تستخدم تسجيل الدخول الأصلي لـ Android.");
+	if (lower.includes("network")) return /* @__PURE__ */ new Error("تعذر الاتصال بالشبكة أثناء تسجيل الدخول. تحقق من اتصال الإنترنت وحاول مجدداً.");
+	return new Error(rawMessage || fallbackMessage);
+}
+/**
+* Signs in with Google:
+* - On native Android/iOS (Capacitor): uses native Google Sign-In / Credential Manager
+*   via @capacitor-firebase/authentication (never WebView popup, avoiding auth/unauthorized-domain),
+*   then bridges the Google ID token into Firebase JS SDK via signInWithCredential.
+* - On web/PWA: keeps standard Firebase signInWithPopup flow.
+*/
+async function signInWithGoogleHybrid(fallbackMessage) {
+	if (!Capacitor.isNativePlatform()) {
+		await signInWithPopup(auth, googleProvider);
+		return;
+	}
+	try {
+		let result;
+		try {
+			result = await FirebaseAuthentication.signInWithGoogle({
+				skipNativeAuth: true,
+				useCredentialManager: true
+			});
+		} catch (credentialManagerError) {
+			if ((credentialManagerError instanceof Error ? credentialManagerError.message.toLowerCase() : String(credentialManagerError ?? "").toLowerCase()).includes("cancel")) throw credentialManagerError;
+			result = await FirebaseAuthentication.signInWithGoogle({
+				skipNativeAuth: true,
+				useCredentialManager: false
+			});
+		}
+		const idToken = result.credential?.idToken;
+		if (!idToken) throw new Error("لم يتم استلام رمز Google ID Token من النظام. تأكد من إعداد SHA-1 وملف google-services.json في Firebase Console.");
+		await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+	} catch (error) {
+		throw formatNativeAuthError(error, fallbackMessage);
+	}
+}
+/**
+* Signs out from both native Google Credential state (on Android/iOS) and Firebase JS Auth.
+*/
+async function signOutHybrid() {
+	if (Capacitor.isNativePlatform()) try {
+		await FirebaseAuthentication.signOut();
+	} catch {}
+	await signOut(auth);
+}
 // src/services/firestoreService.ts
 function toMillis(val) {
 	if (val instanceof Timestamp) return val.toMillis();
@@ -55161,566 +57293,10 @@ async function markNotificationRead(notifId) {
 		handleFirestoreError(error, OperationType.UPDATE, `notifications/${notifId}`);
 	}
 }
-// node_modules/@capacitor/core/dist/index.js
-/*! Capacitor: https://capacitorjs.com/ - MIT License */
-var ExceptionCode;
-(function(ExceptionCode) {
-	/**
-	* API is not implemented.
-	*
-	* This usually means the API can't be used because it is not implemented for
-	* the current platform.
-	*/
-	ExceptionCode["Unimplemented"] = "UNIMPLEMENTED";
-	/**
-	* API is not available.
-	*
-	* This means the API can't be used right now because:
-	*   - it is currently missing a prerequisite, such as network connectivity
-	*   - it requires a particular platform or browser version
-	*/
-	ExceptionCode["Unavailable"] = "UNAVAILABLE";
-})(ExceptionCode || (ExceptionCode = {}));
-var CapacitorException = class extends Error {
-	constructor(message, code, data) {
-		super(message);
-		this.message = message;
-		this.code = code;
-		this.data = data;
-	}
-};
-var getPlatformId = (win) => {
-	var _a, _b;
-	if (win === null || win === void 0 ? void 0 : win.androidBridge) return "android";
-	else if ((_b = (_a = win === null || win === void 0 ? void 0 : win.webkit) === null || _a === void 0 ? void 0 : _a.messageHandlers) === null || _b === void 0 ? void 0 : _b.bridge) return "ios";
-	else return "web";
-};
-var createCapacitor = (win) => {
-	const capCustomPlatform = win.CapacitorCustomPlatform || null;
-	const cap = win.Capacitor || {};
-	const Plugins = cap.Plugins = cap.Plugins || {};
-	const getPlatform = () => {
-		return capCustomPlatform !== null ? capCustomPlatform.name : getPlatformId(win);
-	};
-	const isNativePlatform = () => getPlatform() !== "web";
-	const isPluginAvailable = (pluginName) => {
-		const plugin = registeredPlugins.get(pluginName);
-		if (plugin === null || plugin === void 0 ? void 0 : plugin.platforms.has(getPlatform())) return true;
-		if (getPluginHeader(pluginName)) return true;
-		return false;
-	};
-	const getPluginHeader = (pluginName) => {
-		var _a;
-		return (_a = cap.PluginHeaders) === null || _a === void 0 ? void 0 : _a.find((h) => h.name === pluginName);
-	};
-	const handleError = (err) => win.console.error(err);
-	const registeredPlugins = /* @__PURE__ */ new Map();
-	const registerPlugin = (pluginName, jsImplementations = {}) => {
-		const registeredPlugin = registeredPlugins.get(pluginName);
-		if (registeredPlugin) {
-			console.warn(`Capacitor plugin "${pluginName}" already registered. Cannot register plugins twice.`);
-			return registeredPlugin.proxy;
-		}
-		const platform = getPlatform();
-		const pluginHeader = getPluginHeader(pluginName);
-		let jsImplementation;
-		const loadPluginImplementation = async () => {
-			if (!jsImplementation && platform in jsImplementations) jsImplementation = typeof jsImplementations[platform] === "function" ? jsImplementation = await jsImplementations[platform]() : jsImplementation = jsImplementations[platform];
-			else if (capCustomPlatform !== null && !jsImplementation && "web" in jsImplementations) jsImplementation = typeof jsImplementations["web"] === "function" ? jsImplementation = await jsImplementations["web"]() : jsImplementation = jsImplementations["web"];
-			return jsImplementation;
-		};
-		const createPluginMethod = (impl, prop) => {
-			var _a, _b;
-			if (pluginHeader) {
-				const methodHeader = pluginHeader === null || pluginHeader === void 0 ? void 0 : pluginHeader.methods.find((m) => prop === m.name);
-				if (methodHeader) {
-					if (methodHeader.rtype === "promise") return (options) => cap.nativePromise(pluginName, prop.toString(), options);
-					else return (options, callback) => cap.nativeCallback(pluginName, prop.toString(), options, callback);
-				} else if (impl) return (_a = impl[prop]) === null || _a === void 0 ? void 0 : _a.bind(impl);
-			} else if (impl) return (_b = impl[prop]) === null || _b === void 0 ? void 0 : _b.bind(impl);
-			else throw new CapacitorException(`"${pluginName}" plugin is not implemented on ${platform}`, ExceptionCode.Unimplemented);
-		};
-		const createPluginMethodWrapper = (prop) => {
-			let remove;
-			const wrapper = (...args) => {
-				const p = loadPluginImplementation().then((impl) => {
-					const fn = createPluginMethod(impl, prop);
-					if (fn) {
-						const p = fn(...args);
-						remove = p === null || p === void 0 ? void 0 : p.remove;
-						return p;
-					} else throw new CapacitorException(`"${pluginName}.${prop}()" is not implemented on ${platform}`, ExceptionCode.Unimplemented);
-				});
-				if (prop === "addListener") p.remove = async () => remove();
-				return p;
-			};
-			wrapper.toString = () => `${prop.toString()}() { [capacitor code] }`;
-			Object.defineProperty(wrapper, "name", {
-				value: prop,
-				writable: false,
-				configurable: false
-			});
-			return wrapper;
-		};
-		const addListener = createPluginMethodWrapper("addListener");
-		const removeListener = createPluginMethodWrapper("removeListener");
-		const addListenerNative = (eventName, callback) => {
-			const call = addListener({ eventName }, callback);
-			const remove = async () => {
-				const callbackId = await call;
-				removeListener({
-					eventName,
-					callbackId
-				}, callback);
-			};
-			const p = new Promise((resolve) => call.then(() => resolve({ remove })));
-			p.remove = async () => {
-				console.warn(`Using addListener() without 'await' is deprecated.`);
-				await remove();
-			};
-			return p;
-		};
-		const proxy = new Proxy({}, { get(_, prop) {
-			switch (prop) {
-				case "$$typeof": return;
-				case "toJSON": return () => ({});
-				case "addListener": return pluginHeader ? addListenerNative : addListener;
-				case "removeListener": return removeListener;
-				default: return createPluginMethodWrapper(prop);
-			}
-		} });
-		Plugins[pluginName] = proxy;
-		registeredPlugins.set(pluginName, {
-			name: pluginName,
-			proxy,
-			platforms: /* @__PURE__ */ new Set([...Object.keys(jsImplementations), ...pluginHeader ? [platform] : []])
-		});
-		return proxy;
-	};
-	if (!cap.convertFileSrc) cap.convertFileSrc = (filePath) => filePath;
-	cap.getPlatform = getPlatform;
-	cap.handleError = handleError;
-	cap.isNativePlatform = isNativePlatform;
-	cap.isPluginAvailable = isPluginAvailable;
-	cap.registerPlugin = registerPlugin;
-	cap.Exception = CapacitorException;
-	cap.DEBUG = !!cap.DEBUG;
-	cap.isLoggingEnabled = !!cap.isLoggingEnabled;
-	return cap;
-};
-var initCapacitorGlobal = (win) => win.Capacitor = createCapacitor(win);
-var Capacitor = /*#__PURE__*/ initCapacitorGlobal(typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : {});
-var registerPlugin = Capacitor.registerPlugin;
-/**
-* Base class web plugins should extend.
-*/
-var WebPlugin = class {
-	constructor() {
-		this.listeners = {};
-		this.retainedEventArguments = {};
-		this.windowListeners = {};
-	}
-	addListener(eventName, listenerFunc) {
-		let firstListener = false;
-		if (!this.listeners[eventName]) {
-			this.listeners[eventName] = [];
-			firstListener = true;
-		}
-		this.listeners[eventName].push(listenerFunc);
-		const windowListener = this.windowListeners[eventName];
-		if (windowListener && !windowListener.registered) this.addWindowListener(windowListener);
-		if (firstListener) this.sendRetainedArgumentsForEvent(eventName);
-		const remove = async () => this.removeListener(eventName, listenerFunc);
-		return Promise.resolve({ remove });
-	}
-	async removeAllListeners() {
-		this.listeners = {};
-		for (const listener in this.windowListeners) this.removeWindowListener(this.windowListeners[listener]);
-		this.windowListeners = {};
-	}
-	notifyListeners(eventName, data, retainUntilConsumed) {
-		const listeners = this.listeners[eventName];
-		if (!listeners) {
-			if (retainUntilConsumed) {
-				let args = this.retainedEventArguments[eventName];
-				if (!args) args = [];
-				args.push(data);
-				this.retainedEventArguments[eventName] = args;
-			}
-			return;
-		}
-		listeners.forEach((listener) => listener(data));
-	}
-	hasListeners(eventName) {
-		var _a;
-		return !!((_a = this.listeners[eventName]) === null || _a === void 0 ? void 0 : _a.length);
-	}
-	registerWindowListener(windowEventName, pluginEventName) {
-		this.windowListeners[pluginEventName] = {
-			registered: false,
-			windowEventName,
-			pluginEventName,
-			handler: (event) => {
-				this.notifyListeners(pluginEventName, event);
-			}
-		};
-	}
-	unimplemented(msg = "not implemented") {
-		return new Capacitor.Exception(msg, ExceptionCode.Unimplemented);
-	}
-	unavailable(msg = "not available") {
-		return new Capacitor.Exception(msg, ExceptionCode.Unavailable);
-	}
-	async removeListener(eventName, listenerFunc) {
-		const listeners = this.listeners[eventName];
-		if (!listeners) return;
-		const index = listeners.indexOf(listenerFunc);
-		this.listeners[eventName].splice(index, 1);
-		if (!this.listeners[eventName].length) this.removeWindowListener(this.windowListeners[eventName]);
-	}
-	addWindowListener(handle) {
-		window.addEventListener(handle.windowEventName, handle.handler);
-		handle.registered = true;
-	}
-	removeWindowListener(handle) {
-		if (!handle) return;
-		window.removeEventListener(handle.windowEventName, handle.handler);
-		handle.registered = false;
-	}
-	sendRetainedArgumentsForEvent(eventName) {
-		const args = this.retainedEventArguments[eventName];
-		if (!args) return;
-		delete this.retainedEventArguments[eventName];
-		args.forEach((arg) => {
-			this.notifyListeners(eventName, arg);
-		});
-	}
-};
-/******** END WEB VIEW PLUGIN ********/
-/******** COOKIES PLUGIN ********/
-/**
-* Safely web encode a string value (inspired by js-cookie)
-* @param str The string value to encode
-*/
-var encode = (str) => encodeURIComponent(str).replace(/%(2[346B]|5E|60|7C)/g, decodeURIComponent).replace(/[()]/g, escape);
-/**
-* Safely web decode a string value (inspired by js-cookie)
-* @param str The string value to decode
-*/
-var decode = (str) => str.replace(/(%[\dA-F]{2})+/gi, decodeURIComponent);
-var CapacitorCookiesPluginWeb = class extends WebPlugin {
-	async getCookies() {
-		const cookies = document.cookie;
-		const cookieMap = {};
-		cookies.split(";").forEach((cookie) => {
-			if (cookie.length <= 0) return;
-			let [key, value] = cookie.replace(/=/, "CAP_COOKIE").split("CAP_COOKIE");
-			key = decode(key).trim();
-			value = decode(value).trim();
-			cookieMap[key] = value;
-		});
-		return cookieMap;
-	}
-	async setCookie(options) {
-		try {
-			const encodedKey = encode(options.key);
-			const encodedValue = encode(options.value);
-			const expires = options.expires ? `; expires=${options.expires.replace("expires=", "")}` : "";
-			const path = (options.path || "/").replace("path=", "");
-			const domain = options.url != null && options.url.length > 0 ? `domain=${options.url}` : "";
-			document.cookie = `${encodedKey}=${encodedValue || ""}${expires}; path=${path}; ${domain};`;
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async deleteCookie(options) {
-		try {
-			document.cookie = `${options.key}=; Max-Age=0`;
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async clearCookies() {
-		try {
-			const cookies = document.cookie.split(";") || [];
-			for (const cookie of cookies) document.cookie = cookie.replace(/^ +/, "").replace(/=.*/, `=;expires=${(/* @__PURE__ */ new Date()).toUTCString()};path=/`);
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async clearAllCookies() {
-		try {
-			await this.clearCookies();
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-};
-registerPlugin("CapacitorCookies", { web: () => new CapacitorCookiesPluginWeb() });
-/**
-* Read in a Blob value and return it as a base64 string
-* @param blob The blob value to convert to a base64 string
-*/
-var readBlobAsBase64 = async (blob) => new Promise((resolve, reject) => {
-	const reader = new FileReader();
-	reader.onload = () => {
-		const base64String = reader.result;
-		resolve(base64String.indexOf(",") >= 0 ? base64String.split(",")[1] : base64String);
-	};
-	reader.onerror = (error) => reject(error);
-	reader.readAsDataURL(blob);
-});
-/**
-* Normalize an HttpHeaders map by lowercasing all of the values
-* @param headers The HttpHeaders object to normalize
-*/
-var normalizeHttpHeaders = (headers = {}) => {
-	const originalKeys = Object.keys(headers);
-	return Object.keys(headers).map((k) => k.toLocaleLowerCase()).reduce((acc, key, index) => {
-		acc[key] = headers[originalKeys[index]];
-		return acc;
-	}, {});
-};
-/**
-* Builds a string of url parameters that
-* @param params A map of url parameters
-* @param shouldEncode true if you should encodeURIComponent() the values (true by default)
-*/
-var buildUrlParams = (params, shouldEncode = true) => {
-	if (!params) return null;
-	return Object.entries(params).reduce((accumulator, entry) => {
-		const [key, value] = entry;
-		let encodedValue;
-		let item;
-		if (Array.isArray(value)) {
-			item = "";
-			value.forEach((str) => {
-				encodedValue = shouldEncode ? encodeURIComponent(str) : str;
-				item += `${key}=${encodedValue}&`;
-			});
-			item.slice(0, -1);
-		} else {
-			encodedValue = shouldEncode ? encodeURIComponent(value) : value;
-			item = `${key}=${encodedValue}`;
-		}
-		return `${accumulator}&${item}`;
-	}, "").substr(1);
-};
-/**
-* Build the RequestInit object based on the options passed into the initial request
-* @param options The Http plugin options
-* @param extra Any extra RequestInit values
-*/
-var buildRequestInit = (options, extra = {}) => {
-	const output = Object.assign({
-		method: options.method || "GET",
-		headers: options.headers
-	}, extra);
-	const type = normalizeHttpHeaders(options.headers)["content-type"] || "";
-	if (typeof options.data === "string") output.body = options.data;
-	else if (type.includes("application/x-www-form-urlencoded")) {
-		const params = new URLSearchParams();
-		for (const [key, value] of Object.entries(options.data || {})) params.set(key, value);
-		output.body = params.toString();
-	} else if (type.includes("multipart/form-data") || options.data instanceof FormData) {
-		const form = new FormData();
-		if (options.data instanceof FormData) options.data.forEach((value, key) => {
-			form.append(key, value);
-		});
-		else for (const key of Object.keys(options.data)) form.append(key, options.data[key]);
-		output.body = form;
-		const headers = new Headers(output.headers);
-		headers.delete("content-type");
-		output.headers = headers;
-	} else if (type.includes("application/json") || typeof options.data === "object") output.body = JSON.stringify(options.data);
-	return output;
-};
-var CapacitorHttpPluginWeb = class extends WebPlugin {
-	/**
-	* Perform an Http request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async request(options) {
-		const requestInit = buildRequestInit(options, options.webFetchExtra);
-		const urlParams = buildUrlParams(options.params, options.shouldEncodeUrlParams);
-		const url = urlParams ? `${options.url}?${urlParams}` : options.url;
-		const response = await fetch(url, requestInit);
-		const contentType = response.headers.get("content-type") || "";
-		let { responseType = "text" } = response.ok ? options : {};
-		if (contentType.includes("application/json")) responseType = "json";
-		let data;
-		let blob;
-		switch (responseType) {
-			case "arraybuffer":
-			case "blob":
-				blob = await response.blob();
-				data = await readBlobAsBase64(blob);
-				break;
-			case "json":
-				data = await response.json();
-				break;
-			default: data = await response.text();
-		}
-		const headers = {};
-		response.headers.forEach((value, key) => {
-			headers[key] = value;
-		});
-		return {
-			data,
-			headers,
-			status: response.status,
-			url: response.url
-		};
-	}
-	/**
-	* Perform an Http GET request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async get(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "GET" }));
-	}
-	/**
-	* Perform an Http POST request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async post(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "POST" }));
-	}
-	/**
-	* Perform an Http PUT request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async put(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "PUT" }));
-	}
-	/**
-	* Perform an Http PATCH request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async patch(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "PATCH" }));
-	}
-	/**
-	* Perform an Http DELETE request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async delete(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "DELETE" }));
-	}
-};
-registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
-// \0vite/preload-helper.js
-var scriptRel = "modulepreload";
-var assetsURL = function(dep) {
-	return "/" + dep;
-};
-var seen = {};
-var failedCssLinks = {};
-var isCssPreloadUrl = function isCssPreloadUrl(url) {
-	return url.pathname.endsWith(".css");
-};
-var preloadOnce = function preloadOnce(seen, href, preload) {
-	if (href in seen) return seen[href];
-	const promise = preload();
-	if (!promise) {
-		seen[href] = void 0;
-		return;
-	}
-	const preloadPromise = promise.then(() => {
-		seen[href] = void 0;
-	}, (err) => {
-		delete seen[href];
-		throw err;
-	});
-	seen[href] = preloadPromise;
-	return preloadPromise;
-};
-var __vitePreload = function preload(baseModule, deps, importerUrl) {
-	let promise = Promise.resolve();
-	if (deps && deps.length > 0) {
-		let preloadedHrefs;
-		const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
-		const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
-		function allSettled(promises) {
-			return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
-				status: "fulfilled",
-				value
-			}), (reason) => ({
-				status: "rejected",
-				reason
-			}))));
-		}
-		function importMetaResolve(specifier) {
-			if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
-			return new URL(
-				specifier,
-				/** #__KEEP__ */
-				import.meta.url
-			);
-		}
-		promise = allSettled(deps.map((depString) => {
-			depString = assetsURL(depString, importerUrl);
-			const dep = importMetaResolve(depString);
-			const isCss = isCssPreloadUrl(dep);
-			return preloadOnce(seen, dep.href, () => {
-				if (preloadedHrefs === void 0) {
-					preloadedHrefs = {
-						all: /* @__PURE__ */ new Set(),
-						styles: /* @__PURE__ */ new Set()
-					};
-					const links = document.getElementsByTagName("link");
-					for (let i = links.length - 1; i >= 0; i--) {
-						const link = links[i];
-						preloadedHrefs.all.add(link.href);
-						if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
-					}
-				}
-				const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
-				const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
-				if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
-				const link = document.createElement("link");
-				link.rel = isCss ? "stylesheet" : scriptRel;
-				if (!isCss) link.as = "script";
-				link.crossOrigin = "";
-				link.href = dep.href;
-				if (cspNonce) link.setAttribute("nonce", cspNonce);
-				if (failedCssLink) delete failedCssLinks[dep.href];
-				if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
-				else document.head.appendChild(link);
-				if (isCss) return new Promise((res, rej) => {
-					const handleSettle = (e) => {
-						link.removeEventListener("load", handleSettle);
-						link.removeEventListener("error", handleSettle);
-						if (e.type === "error") {
-							failedCssLinks[dep.href] = link;
-							rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
-						} else res(e);
-					};
-					link.addEventListener("load", handleSettle);
-					link.addEventListener("error", handleSettle);
-				});
-			});
-		}).filter((p) => p !== void 0));
-	}
-	function handlePreloadError(err) {
-		const e = new Event("vite:preloadError", { cancelable: true });
-		e.payload = err;
-		window.dispatchEvent(e);
-		if (!e.defaultPrevented) throw err;
-	}
-	return promise.then((res) => {
-		for (const item of res || []) {
-			if (item.status !== "rejected") continue;
-			handlePreloadError(item.reason);
-		}
-		return baseModule().catch(handlePreloadError);
-	});
-};
-var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-Do2cP3uA.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-8QYrEls8.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-CzlZ1LlQ.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-dap-iKAO.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -56058,14 +57634,14 @@ function App() {
 	}, []);
 	const handleGoogleSignIn = import_react.useCallback(async () => {
 		try {
-			await signInWithPopup(auth, googleProvider);
+			await signInWithGoogleHybrid(t.authErrorInvalid);
 			return null;
 		} catch (error) {
 			return error instanceof Error ? error.message : t.authErrorInvalid;
 		}
 	}, [t.authErrorInvalid]);
 	const handleSignOut = import_react.useCallback(async () => {
-		await signOut(auth);
+		await signOutHybrid();
 		setViewingUserId(null);
 		setSelectedConversationId(null);
 		setActiveTab("feed");
@@ -56967,7 +58543,7 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */ import_jsx_runtime.jsx(ErrorBoundary, { children: /* @__PURE__ */ import_jsx_runtime.jsx(App, {}) }));
-export { WebPlugin as t };
+export { reload as A, signInWithPhoneNumber as B, inMemoryPersistence as C, linkWithPhoneNumber as D, linkWithCredential as E, setPersistence as F, updatePassword as G, signInWithRedirect as H, signInAnonymously as I, updateProfile as K, signInWithCustomToken as L, sendEmailVerification as M, sendPasswordResetEmail as N, linkWithPopup as O, sendSignInLinkToEmail as P, signInWithEmailAndPassword as R, getRedirectResult as S, isSignInWithEmailLink as T, unlink as U, signInWithPopup as V, updateEmail as W, createUserWithEmailAndPassword as _, FacebookAuthProvider as a, getAdditionalUserInfo as b, OAuthCredential as c, TwitterAuthProvider as d, applyActionCode as f, connectAuthEmulator as g, confirmPasswordReset as h, EmailAuthProvider as i, revokeAccessToken as j, linkWithRedirect as k, OAuthProvider as l, browserSessionPersistence as m, ProviderId as n, GithubAuthProvider as o, browserLocalPersistence as p, verifyBeforeUpdateEmail as q, WebPlugin as r, GoogleAuthProvider as s, Persistence as t, RecaptchaVerifier as u, deleteUser as v, indexedDBLocalPersistence as w, getAuth as x, fetchSignInMethodsForEmail as y, signInWithEmailLink as z };
 /**
 * @license
 * Copyright 2022 Google LLC

@@ -164,6 +164,33 @@ jobs:
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Print APK SHA-1 & SHA-256 fingerprints
+        shell: bash
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ -s "android/app/google-services.json" ]; then
+            GS_STATUS="Present (com.google.gms.google-services applied)"
+          else
+            GS_STATUS="Missing (add android/app/google-services.json from Firebase Console for production Android Google Sign-In)"
+          fi
+          CERT_INFO=""
+          if command -v keytool >/dev/null 2>&1 && [ -f "$APK_PATH" ]; then
+            CERT_INFO="$(keytool -printcert -jarfile "$APK_PATH" 2>/dev/null | grep -E 'SHA1:|SHA256:' || true)"
+          fi
+          if [ -z "$CERT_INFO" ] && [ -x "${ANDROID_HOME}/build-tools/35.0.0/apksigner" ] && [ -f "$APK_PATH" ]; then
+            CERT_INFO="$("${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs "$APK_PATH" 2>/dev/null | grep -E 'SHA-256|SHA-1' || true)"
+          fi
+          {
+            echo "### YALITRADE Android Build Details"
+            echo "- **Package Name:** \`com.yalitrade.app\`"
+            echo "- **google-services.json:** ${GS_STATUS}"
+            echo ""
+            echo "#### Debug APK Signing Fingerprints (add to Firebase Console):"
+            echo '```'
+            echo "${CERT_INFO:-Unable to read certificate fingerprints}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
