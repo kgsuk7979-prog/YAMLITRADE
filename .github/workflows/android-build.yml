@@ -44,8 +44,7 @@ jobs:
           set +o pipefail
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_ROOT/licenses" "$SDK_ROOT/cmdline-tools"
-          chmod -R u+rwX "$SDK_ROOT/licenses" 2>/dev/null || true
+          mkdir -p "$SDK_ROOT/licenses" "$SDK_ROOT/cmdline-tools" 2>/dev/null || true
 
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
@@ -73,9 +72,14 @@ jobs:
             mv "$TMP_DIR/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
             rm -rf "$TMP_ZIP" "$TMP_DIR"
             SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER"
           fi
 
-          chmod +x "$SDKMANAGER"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "Error: sdkmanager at $SDKMANAGER is not executable"
+            exit 1
+          fi
+
           echo "Using sdkmanager: $SDKMANAGER"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
